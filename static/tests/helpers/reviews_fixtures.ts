@@ -90,6 +90,7 @@ export const REVIEW_ROUTES: Record<string, Route> = {
     statuses: pick(REVIEW_STATUS.statuses, askedKeys(body)),
   }),
   "/api/mergebot": mergebotRoute(),
+  "/api/mergebot/linked": { prs: [] },
   "/api/runbot": { states: {} },
   "/api/workspace/claude/history": { items: [], state: "idle" },
 };

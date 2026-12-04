@@ -180,6 +180,22 @@ export class ReviewsPlugin extends Plugin {
     }
   }
 
+  // the PR this one's forward-port chain starts from in its own repo (itself
+  // unless it's a forward port; null when mergebot can't tell), and the PRs
+  // mergebot batches with that source (the other repos' PRs on its forward-port
+  // matrix row) — related PRs whatever their branch is named. Never throws.
+  async findLinked(pair: PrRef): Promise<{ source: PrRef | null; linked: PrRef[] }> {
+    try {
+      const res = await postJSON<{ source?: PrRef | null; prs?: PrRef[] }>(
+        "/api/mergebot/linked",
+        pair,
+      );
+      return { source: res.source || null, linked: res.prs || [] };
+    } catch {
+      return { source: null, linked: [] };
+    }
+  }
+
   // add/remove a {github, number} pair from config.reviews. `track` is a no-op
   // (returns false) if it's already tracked. New entries go to the front, so
   // freshly tracked PRs show up first.
