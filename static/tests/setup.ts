@@ -52,11 +52,38 @@ class FakeEventSource {
 // implements only the members goo's code touches (no readyState/CONNECTING/…)
 globalThis.EventSource ??= FakeEventSource as unknown as typeof EventSource;
 
+// jsdom has no IndexedDB: a minimal in-memory one with only what
+// static/src/core/idb.ts uses (open + upgrade, one store's get/put), emptied
+// between tests like localStorage. Requests answer asynchronously, as real ones do.
+const idbData = new Map<IDBValidKey, unknown>();
+
+function fakeRequest(answer: () => unknown) {
+  const req: { result?: unknown; onsuccess?: () => void; onupgradeneeded?: () => void } = {};
+  queueMicrotask(() => {
+    req.result = answer();
+    req.onupgradeneeded?.();
+    req.onsuccess?.();
+  });
+  return req;
+}
+
+const fakeStore = {
+  get: (key: IDBValidKey) => fakeRequest(() => structuredClone(idbData.get(key))),
+  put: (value: unknown, key: IDBValidKey) =>
+    fakeRequest(() => idbData.set(key, structuredClone(value)) && key),
+};
+const fakeDb = {
+  createObjectStore: () => fakeStore,
+  transaction: () => ({ objectStore: () => fakeStore }),
+};
+globalThis.indexedDB ??= { open: () => fakeRequest(() => fakeDb) } as unknown as IDBFactory;
+
 // vitest's jsdom has a real (~60fps) requestAnimationFrame; this is only a fallback
 // for an environment without one.
 globalThis.requestAnimationFrame ??= (cb) => setTimeout(cb, 0);
 
 afterEach(() => {
   localStorage.clear();
+  idbData.clear();
   vi.unstubAllGlobals();
 });

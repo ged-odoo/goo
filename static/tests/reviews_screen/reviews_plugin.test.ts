@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import { ReviewsPlugin } from "../../src/reviews_screen/reviews_plugin.ts";
 import type { ReviewEntry } from "../../src/core/config.ts";
 import { NO_MANAGER } from "../helpers/plugin.ts";
+import { cacheGet, cachePut } from "../../src/core/idb.ts";
 
 // ReviewsPlugin has no usePlugin() dependencies at all — constructible directly,
 // no harness needed (see static/tests/helpers/plugin_harness.ts's header).
@@ -19,11 +20,30 @@ function fakeConfig(reviews: Partial<ReviewEntry>[] = []) {
 describe("ReviewsPlugin.loadPrInfo", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
 
-  it("skips a pair already held unless force is set", async () => {
+  it("re-asks a cached open PR once per session, a cached closed one only on force", async () => {
+    await cachePut("oo-reviews-pr-info", {
+      "odoo/odoo#1": { github: "odoo/odoo", number: 1, state: "open", title: "old" },
+      "odoo/odoo#2": { github: "odoo/odoo", number: 2, state: "closed" },
+    });
     const plugin = makePlugin();
-    plugin.prInfo.set({ "odoo/odoo#1": { github: "odoo/odoo", number: 1 } });
-    await plugin.loadPrInfo([{ github: "odoo/odoo", number: 1 }]);
-    expect(fetch).not.toHaveBeenCalled();
+    plugin.setup();
+    vi.mocked(fetch).mockResolvedValue({
+      ok: true,
+      json: async () => ({ prs: [{ github: "odoo/odoo", number: 1, title: "new" }] }),
+    } as Response);
+    const pairs = [
+      { github: "odoo/odoo", number: 1 },
+      { github: "odoo/odoo", number: 2 },
+    ];
+    await plugin.loadPrInfo(pairs);
+    await plugin.loadPrInfo(pairs);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string).prs).toEqual([pairs[0]]);
+    expect(plugin.prInfo()["odoo/odoo#1"].title).toBe("new");
+    const cached = await cacheGet<Record<string, { title?: string }>>("oo-reviews-pr-info");
+    expect(cached!["odoo/odoo#1"].title).toBe("new");
+    await plugin.loadPrInfo(pairs, true);
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[1][1]!.body as string).prs).toEqual(pairs);
   });
 
   it("force=true re-asks an already-held pair", async () => {
@@ -37,7 +57,7 @@ describe("ReviewsPlugin.loadPrInfo", () => {
     expect(plugin.prInfo()["odoo/odoo#1"].title).toBe("new");
   });
 
-  it("records the fetch error and clears loading on failure", async () => {
+  it("records the fetch error on failure", async () => {
     const plugin = makePlugin();
     vi.mocked(fetch).mockResolvedValue({
       ok: false,
@@ -46,7 +66,6 @@ describe("ReviewsPlugin.loadPrInfo", () => {
     } as Response);
     await plugin.loadPrInfo([{ github: "odoo/odoo", number: 1 }]);
     expect(plugin.error()).toBe("boom");
-    expect(plugin.loading()).toBe(false);
   });
 });
 

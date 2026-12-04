@@ -57,6 +57,8 @@ class PullRequest:
     ci: CiRollup | None = None  # authored PRs only (from the status rollup)
     body: str = ""  # the description (where `task-123` / `opw-123` references live)
     external: bool = False  # authored by someone outside the repo's org (tracked PRs only)
+    base: str = ""  # the target branch, e.g. "saas-19.2" (tracked PRs only)
+    head_repo: str = ""  # the "owner/name" repo `branch` lives in (tracked PRs only)
 
 
 # ─────────────────────────── Runtime snapshots ───────────────────────────────

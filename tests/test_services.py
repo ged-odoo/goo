@@ -1286,7 +1286,7 @@ class GitHubServiceTest(unittest.TestCase):
                     "--repo",
                     "odoo/odoo",
                     "--body",
-                    "robodoo r+",
+                    "@robodoo r+",
                 ]
             ],
         )
@@ -1313,7 +1313,9 @@ class GitHubServiceTest(unittest.TestCase):
     def test_pr_infos_maps_ci_rollup_and_dedups(self):
         payload = (
             '{"number": 279751, "title": "t", "url": "u", "state": "MERGED", "isDraft": false,'
-            ' "headRefName": "br", "createdAt": "a", "updatedAt": "b", "statusCheckRollup": ['
+            ' "headRefName": "br", "baseRefName": "19.0", "createdAt": "a", "updatedAt": "b",'
+            ' "headRepository": {"name": "odoo"}, "headRepositoryOwner": {"login": "odoo-dev"},'
+            ' "statusCheckRollup": ['
             '{"context": "ci/runbot", "state": "SUCCESS", "targetUrl": "ru"}]}'
         )
         io = FakeIO(
@@ -1331,6 +1333,8 @@ class GitHubServiceTest(unittest.TestCase):
         self.assertEqual(pr["relation"], "tracked")
         self.assertEqual(pr["state"], "merged")
         self.assertEqual(pr["branch"], "br")
+        self.assertEqual(pr["base"], "19.0")
+        self.assertEqual(pr["head_repo"], "odoo-dev/odoo")
         self.assertEqual(pr["ci"]["runbot"], "success")
         self.assertTrue(pr["external"])  # the author isn't a member of the org
         self.assertEqual(
@@ -1343,7 +1347,7 @@ class GitHubServiceTest(unittest.TestCase):
                 "--repo",
                 "odoo/odoo",
                 "--json",
-                "number,title,body,url,state,isDraft,headRefName,createdAt,updatedAt,statusCheckRollup",
+                "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup",
             ],
         )
 

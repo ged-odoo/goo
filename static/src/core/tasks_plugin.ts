@@ -5,12 +5,13 @@
 // Every TaskButton asks for its task with want(); the asks made within a few ms
 // leave as one request. A task is only ever asked for once on its own (a new one
 // appearing) or re-asked by an explicit Refresh — never polled or auto-retried. Its
-// last-known name/stage is cached in localStorage, so a reload of the page repaints
+// last-known name/stage is cached (idb.ts), so a reload of the page repaints
 // every already-seen task instantly, with no call to odoo.com — only a task this
 // browser has genuinely never seen before triggers one, until the next Refresh.
 
 import { ConfigPlugin } from "./config_plugin.ts";
 import { EventLogPlugin } from "./event_log_plugin.ts";
+import { cacheGet, cachePut } from "./idb.ts";
 import { errorMessage, postJSON } from "./utils.ts";
 
 import { Plugin, usePlugin, signal, onWillDestroy } from "@odoo/owl";
@@ -79,25 +80,21 @@ export class TasksPlugin extends Plugin {
   _asked = new Set<string>(); // ids already requested (answered, in flight or failed)
   _queue: string[] = [];
   _timer: ReturnType<typeof setTimeout> | undefined;
+  _hydrated: Promise<void> = Promise.resolve();
 
   setup(): void {
-    // instant paint from last session's cache; a cached id counts as already
-    // asked, so want() leaves it alone until an explicit Refresh re-validates it
-    const cached = this._loadCache();
-    if (Object.keys(cached).length) {
-      this.tasks.set(cached);
-      for (const id of Object.keys(cached)) this._asked.add(id);
-    }
+    this._hydrated = this._hydrate();
     onWillDestroy(() => clearTimeout(this._timer));
   }
 
-  _loadCache(): Record<string, TaskInfo> {
-    try {
-      const parsed: unknown = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null");
-      return parsed && typeof parsed === "object" ? (parsed as Record<string, TaskInfo>) : {};
-    } catch {
-      return {};
-    }
+  // paint from last session's cache; a cached id counts as already asked, so want()
+  // leaves it alone until an explicit Refresh re-validates it. A stage that landed
+  // in the meantime is fresher than the cached one.
+  async _hydrate(): Promise<void> {
+    const cached = await cacheGet<Record<string, TaskInfo>>(CACHE_KEY);
+    if (!cached || typeof cached !== "object") return;
+    this.tasks.set({ ...cached, ...this.tasks() });
+    for (const id of Object.keys(cached)) this._asked.add(id);
   }
 
   get enabled(): boolean {
@@ -146,10 +143,13 @@ export class TasksPlugin extends Plugin {
     return this.error();
   }
 
+  // the batch skips what the cache turned out to hold
   async _flush(): Promise<void> {
+    await this._hydrated;
     this._timer = undefined;
-    const ids = this._queue.splice(0);
-    await this._request(ids);
+    const have = this.tasks();
+    const ids = this._queue.splice(0).filter((id) => !(id in have));
+    if (ids.length) await this._request(ids);
   }
 
   // whether Odoo answered; an id it has no row for (unreadable, deleted) still counts as asked
@@ -166,7 +166,7 @@ export class TasksPlugin extends Plugin {
       if (res.tasks && Object.keys(res.tasks).length) {
         const merged = { ...this.tasks(), ...res.tasks };
         this.tasks.set(merged);
-        localStorage.setItem(CACHE_KEY, JSON.stringify(merged));
+        cachePut(CACHE_KEY, merged);
       }
       return res.ok;
     } catch (e) {
