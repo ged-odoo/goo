@@ -217,7 +217,9 @@ describe("Reviews screen — adding a PR", () => {
     expect(app.callsTo("/api/prs/for-branches")[0].body).toEqual({
       branches: [{ github: "odoo/enterprise", branch: "19.0-new" }],
     });
-    expect(text(app.root.querySelector(".rev-add-note"))).toBe('+1 related PR found on "19.0-new"');
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe(
+      'related PRs found: 1 on "19.0-new"',
+    );
     expect(groupNames()).toEqual(["19.0-new"]);
     expect(groupRows("19.0-new").map((r) => text(r.querySelector(".pr-link")))).toEqual([
       "#6",
@@ -226,6 +228,66 @@ describe("Reviews screen — adding a PR", () => {
     expect(text(app.root.querySelector(".panel-inline-actions .sub"))).toBe("2 PRs");
     await savedConfig((c) =>
       expect(c.reviews.map((r) => r.id)).toEqual(["odoo/enterprise#6", "odoo/odoo#5"]),
+    );
+  });
+
+  it("picks up the PR mergebot links to the added one, whatever its branch", async () => {
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => ({
+          prs: (body as { prs: { number: number }[] }).prs.flatMap((p) =>
+            p.number === 5
+              ? [prWire("odoo/odoo", 5, "19.0-new")]
+              : p.number === 6
+                ? [prWire("odoo/enterprise", 6, "19.0-new-ent")]
+                : [],
+          ),
+        }),
+        "/api/prs/for-branches": { prs: [] },
+        "/api/mergebot/linked": { prs: [{ github: "odoo/enterprise", number: 6 }] },
+      },
+      { reviews: [] },
+    );
+    await addPr("odoo/odoo#5");
+    expect(app.callsTo("/api/mergebot/linked")[0].body).toEqual({
+      github: "odoo/odoo",
+      number: 5,
+    });
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe("related PRs found: 1 on mergebot");
+    await savedConfig((c) =>
+      expect(c.reviews.map((r) => r.id)).toEqual(["odoo/enterprise#6", "odoo/odoo#5"]),
+    );
+  });
+
+  it("tracks a pasted forward port's source PR instead", async () => {
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => ({
+          prs: (body as { prs: { number: number }[] }).prs.flatMap((p) =>
+            p.number === 5 ? [prWire("odoo/odoo", 5, "18.0-new")] : [],
+          ),
+        }),
+        "/api/prs/for-branches": { prs: [] },
+        "/api/mergebot/linked": {
+          source: { github: "odoo/odoo", number: 5 },
+          prs: [{ github: "odoo/enterprise", number: 6 }],
+        },
+      },
+      { reviews: [] },
+    );
+    await addPr("odoo/odoo#9");
+    expect(app.callsTo("/api/prs/for-branches")[0].body).toEqual({
+      branches: [{ github: "odoo/enterprise", branch: "18.0-new" }],
+    });
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe(
+      "tracked its source, odoo/odoo#5; related PRs found: 1 on mergebot",
+    );
+    await savedConfig((c) =>
+      expect(c.reviews.map((r) => r.id)).toEqual(["odoo/enterprise#6", "odoo/odoo#5"]),
+    );
+    await addPr("odoo/odoo#9");
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe(
+      "forward port of odoo/odoo#5, already tracked",
     );
   });
 

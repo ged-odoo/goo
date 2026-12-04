@@ -698,6 +698,39 @@ class MergebotServiceTest(unittest.TestCase):
             ],
         )
 
+    def test_linked_gives_the_chain_source_and_the_other_pulls_of_its_row(self):
+        html = """
+            <table class="table table-bordered table-sm">
+              <thead><tr><th></th><th>odoo/odoo</th><th>odoo/enterprise</th></tr></thead>
+              <tbody>
+                <tr><td>18.0</td>
+                  <td><span title="open"><a href="/odoo/odoo/pull/1">#1</a></span></td>
+                  <td><span title="open"><a href="/odoo/enterprise/pull/2">#2</a></span></td>
+                </tr>
+                <tr><td>master</td>
+                  <td><span title="open"><a href="/odoo/odoo/pull/3">#3</a></span></td>
+                  <td></td>
+                </tr>
+              </tbody>
+            </table>
+        """
+        svc = services.MergebotService(FakeIO(http={"pull": (html, None)}), TTLCache(ttl=0))
+        community, enterprise = (
+            {"github": "odoo/odoo", "number": 1},
+            {"github": "odoo/enterprise", "number": 2},
+        )
+        self.assertEqual(svc.linked("odoo/odoo", 1), (community, [enterprise]))
+        self.assertEqual(svc.linked("odoo/enterprise", 2), (enterprise, [community]))
+        # a forward port: its chain's source, batched with the source's linked PRs
+        self.assertEqual(svc.linked("odoo/odoo", 3), (community, [enterprise]))
+
+    def test_linked_rescrapes_and_is_empty_without_a_page(self):
+        io = FakeIO(http={"pull": ("", "HTTP Error 404: Not Found")})
+        svc = services.MergebotService(io, TTLCache(ttl=3600))
+        self.assertEqual(svc.linked("odoo/odoo", 1), (None, []))
+        self.assertEqual(svc.linked("odoo/odoo", 1), (None, []))
+        self.assertEqual(len(io.http_calls), 2)
+
     def test_transient_failure_is_blank_not_unsupported(self):
         svc = services.MergebotService(FakeIO(http={"pull": ("", "down")}), TTLCache(ttl=0))
         states, details, forward_ports, unsupported = svc.statuses([{"github": "o/o", "number": 7}])
