@@ -9370,6 +9370,23 @@ var MemoryScreen = class extends Component {
 };
 
 // static/src/core/menus.ts
+function placeMenu(el, rect, alignRight = false) {
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  let top = rect.bottom + 4;
+  if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
+  el.style.top = `${top}px`;
+  const left = alignRight ? rect.right - w : rect.left;
+  el.style.left = `${Math.max(12, Math.min(left, window.innerWidth - w - 12))}px`;
+}
+function closeOnOtherMenu(menu) {
+  appBus.addEventListener("menu-open", (e) => {
+    if (e.detail !== menu) menu.close();
+  });
+}
+function announceOpen(menu) {
+  appBus.dispatchEvent(new CustomEvent("menu-open", { detail: menu }));
+}
 var ActionMenu = class extends Component {
   static template = xml`
     <div class="dash-menu action-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}">
@@ -9384,6 +9401,8 @@ var ActionMenu = class extends Component {
   open = signal(false);
   actions = signal([]);
   _el = null;
+  _anchor = null;
+  // the opener's rect, placed against once rendered
   setup() {
     onMounted(() => {
       this._el = document.querySelector(".action-menu");
@@ -9391,23 +9410,26 @@ var ActionMenu = class extends Component {
         "action-menu",
         (e) => this.openMenu(e.detail)
       );
-      document.addEventListener("click", () => this.open.set(false));
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") this.open.set(false);
+        if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
-  async openMenu({ rect, actions }) {
+  close() {
+    this.open.set(false);
+  }
+  openMenu({ rect, actions }) {
+    announceOpen(this);
+    this._anchor = rect;
     this.actions.set(actions);
     this.open.set(true);
-    await Promise.resolve();
-    const el = this._el;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.right - w, window.innerWidth - w - 12))}px`;
+  }
+  // right-aligned to the kebab
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor, true);
   }
   select(a) {
     if (a.disabled) return;
@@ -9429,6 +9451,8 @@ var CiMenu = class extends Component {
   open = signal(false);
   checks = signal([]);
   _el = null;
+  _anchor = null;
+  // the opener's rect, placed against once rendered
   _closeTimer = null;
   setup() {
     onMounted(() => {
@@ -9441,7 +9465,9 @@ var CiMenu = class extends Component {
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
   cancelClose() {
     if (this._closeTimer) {
@@ -9457,18 +9483,16 @@ var CiMenu = class extends Component {
     this.cancelClose();
     this.open.set(false);
   }
-  async openMenu({ rect, checks }) {
+  openMenu({ rect, checks }) {
     this.cancelClose();
+    announceOpen(this);
+    this._anchor = rect;
     this.checks.set(checks);
     this.open.set(true);
-    await Promise.resolve();
-    const el = this._el;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - w - 12))}px`;
+    this.place();
+  }
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor);
   }
   stateLabel(state) {
     const labels = { success: "ok", failure: "ko", pending: "running" };
@@ -9489,6 +9513,8 @@ var MbMenu = class extends Component {
   open = signal(false);
   rows = signal([]);
   _el = null;
+  _anchor = null;
+  // the opener's rect, placed against once rendered
   _closeTimer = null;
   setup() {
     onMounted(() => {
@@ -9501,7 +9527,9 @@ var MbMenu = class extends Component {
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
   cancelClose() {
     if (this._closeTimer) {
@@ -9517,18 +9545,16 @@ var MbMenu = class extends Component {
     this.cancelClose();
     this.open.set(false);
   }
-  async openMenu({ rect, rows }) {
+  openMenu({ rect, rows }) {
     this.cancelClose();
+    announceOpen(this);
+    this._anchor = rect;
     this.rows.set(rows);
     this.open.set(true);
-    await Promise.resolve();
-    const el = this._el;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - w - 12))}px`;
+    this.place();
+  }
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor);
   }
   // "blocked · Review, CI" — the state word, plus the unmet requirements when present
   label(r) {
