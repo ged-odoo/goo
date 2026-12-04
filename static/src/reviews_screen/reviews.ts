@@ -118,7 +118,7 @@ export class ReviewsScreen extends Component {
         </t>
         <t t-set-slot="top-right">
           <span class="meta" t-out="this.stamp"/>
-          <button class="pbtn danger" t-att-disabled="!this.mergedTaskCount" t-on-click="() => this.untrackAllMerged()">Untrack all merged (<t t-out="this.mergedTaskCount"/>)</button>
+          <button t-if="this.mergedTaskCount" class="pbtn danger" t-on-click="() => this.untrackAllMerged()">Untrack all merged (<t t-out="this.mergedTaskCount"/>)</button>
           <button class="pbtn rev-refresh" t-att-disabled="this.loads() > 0" t-on-click="() => this.refresh()">
             <span t-if="this.loads() > 0" class="rev-refresh-spin"/>
             <t t-else="" t-out="this.refreshIcon"/>
