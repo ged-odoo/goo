@@ -9439,7 +9439,7 @@ var ActionMenu = class extends Component {
 };
 var CiMenu = class extends Component {
   static template = xml`
-    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}"
+    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}"
          t-on-mouseenter="() => this.cancelClose()" t-on-mouseleave="() => this.scheduleClose()">
       <a t-foreach="this.checks()" t-as="c" t-key="c_index" class="ci-menu-item" t-att-class="c.state || 'unknown'"
          t-att-href="c.url || undefined" t-att-target="c.url ? '_blank' : undefined">
@@ -9462,6 +9462,7 @@ var CiMenu = class extends Component {
         (e) => this.openMenu(e.detail)
       );
       appBus.addEventListener("ci-menu-hide", () => this.scheduleClose());
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
@@ -11964,7 +11965,12 @@ var StatusCell = class extends Component {
   });
   code = usePlugin(CodePlugin);
   static template = xml`
-    <span t-if="this.row.loaded" class="dash-pr-state" t-att-class="this.meta.cls" t-out="this.meta.label"/>
+    <span t-if="this.row.loaded" class="rev-status">
+      <span class="dash-pr-state" t-att-class="this.meta.cls" t-out="this.meta.label"/>
+      <t t-set="ci" t-value="this.props.screen.rowCi(this.row)"/>
+      <button t-if="ci" class="dash-ci rev-ci" t-att-class="ci.cls" t-att-title="ci.title"
+              t-on-click.stop="(ev) => this.props.screen.openCiMenu(ev, ci.checks)"><span class="dash-ci-dot"/>CI</button>
+    </span>
     <span t-elif="!this.row.previous" class="brg-dash">—</span>`;
   get row() {
     return this.props.row;
@@ -12369,6 +12375,21 @@ var ReviewsScreen = class extends Component {
   _repoLabel(github) {
     const repo = (this.config.config.repos || []).find((r) => r.github === github);
     return repo ? repo.id : github;
+  }
+  // a row's PR's CI checks, as a "CI" pill next to its status: red if any check
+  // failed, else amber if any is running, else green; null until that PR's checks
+  // are known, and once it's closed or merged
+  rowCi(row) {
+    if (row.state !== "open" || this._statusKey(row) === "merged") return null;
+    const checks = row.number && this.reviews.prInfo()[row.id]?.ci?.checks || [];
+    if (!checks.length) return null;
+    const states = checks.map((c) => c.state);
+    const [cls, title] = states.includes("failure") ? ["fail", "CI failed"] : states.includes("pending") ? ["run", "CI running"] : ["pass", "CI passed"];
+    return { cls, title, checks };
+  }
+  openCiMenu(ev, checks) {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    appBus.dispatchEvent(new CustomEvent("ci-menu", { detail: { rect, checks } }));
   }
   // a task (group of rows) is "important" if any of its PRs is flagged
   isImportant(rows) {
