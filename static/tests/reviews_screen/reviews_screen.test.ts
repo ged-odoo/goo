@@ -85,6 +85,60 @@ const REVIEW_WS = {
 const WITH_WS = { workspaces: [REVIEW_WS] } as unknown as Partial<Config>;
 
 describe("Reviews screen — the queue", () => {
+  it("shows each open PR's CI as a pill right of its status, its checks a click away", async () => {
+    const check = (context: string, state: string) => ({
+      context,
+      state,
+      url: `https://ci.example/${context}`,
+    });
+    const ci = (...checks: ReturnType<typeof check>[]) => ({ overall: "", runbot: "", checks });
+    const withCi: Record<string, ReturnType<typeof ci>> = {
+      "odoo/odoo#1": ci(check("ci/runbot", "pending"), check("ci/style", "success")),
+      "odoo/odoo#3": ci(check("ci/runbot", "success")),
+      "odoo/odoo#30": ci(check("ci/runbot", "success"), check("ci/style", "failure")),
+      "other/lib#4": ci(check("ci/runbot", "success")),
+    };
+    app = await mount({
+      "/api/prs/info": (body: unknown) => {
+        const asked = (body as { prs: PrRef[] }).prs.map((p) => `${p.github}#${p.number}`);
+        return {
+          prs: PR_INFO.prs
+            .map((pr) => ({ ...pr, ci: withCi[`${pr.github}#${pr.number}`] ?? null }))
+            .filter((pr) => asked.includes(`${pr.github}#${pr.number}`)),
+        };
+      },
+    });
+    expect(app.root.querySelectorAll("thead th").length).toBe(6); // no CI column
+    const pill = (row: HTMLElement) => row.querySelector<HTMLElement>(".rev-status .rev-ci");
+    const pills = (row: HTMLElement) =>
+      [...row.querySelectorAll(".rev-status > *")].map((el) => [el.className, text(el)]);
+    const [c, e] = groupRows("18.0-task-x");
+    expect(pills(c)).toEqual([
+      ["dash-pr-state blocked", "To review"],
+      ["dash-ci rev-ci run", "CI"],
+    ]);
+    expect(pill(e)).toBe(null); // no checks known
+    const [fold, fw] = groupRows("17.0-fix-y"); // the merged odoo/odoo#3 is folded
+    expect(pill(fw)!.className).toBe("dash-ci rev-ci fail");
+    expect(pill(groupRows("ext-branch")[0])!.className).toBe("dash-ci rev-ci pass");
+    await click(previousToggle("17.0-fix-y"));
+    expect(pill(groupRows("17.0-fix-y")[0])).toBe(null); // merged: no CI pill
+    expect(fold.isConnected).toBe(false);
+    expect(groupHead("17.0-fix-y").querySelector(".rev-ci")).toBe(null);
+
+    await click(pill(groupRows("17.0-fix-y")[1])!);
+    const items = [...document.querySelectorAll<HTMLAnchorElement>(".ci-menu .ci-menu-item")];
+    expect(
+      items.map((a) => [text(a.querySelector(".ci-menu-ctx")), a.getAttribute("href")]),
+    ).toEqual([
+      ["ci/runbot", "https://ci.example/ci/runbot"],
+      ["ci/style", "https://ci.example/ci/style"],
+    ]);
+    expect(document.querySelector(".ci-menu")!.classList.contains("hidden")).toBe(false);
+    await click(app.root.querySelector<HTMLElement>("h1")!); // a click elsewhere closes it
+    expect(document.querySelector(".ci-menu")!.classList.contains("hidden")).toBe(true);
+  });
+
   it("groups tracked PRs by branch, one row per PR and forward port", async () => {
     app = await mount();
     expect(text(app.root.querySelector("h1"))).toBe("Reviews");

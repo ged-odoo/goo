@@ -2989,7 +2989,7 @@ tr.active td.brg-commit {
   width: 100%;
   table-layout: fixed;
 }
-/* the watchlist (version, ID, title, branch, status, kebab), laid out as a
+/* the watchlist (version, ID, title, branch, status + CI, kebab), laid out as a
    grid (rows and groups flattened with display: contents): every column fits
    its widest content but title and branch, which split the room left. */
 .rev-queue .rl-table {
@@ -3181,6 +3181,20 @@ tr.active td.brg-commit {
 }
 .rl-table tbody tr.rl-group-head:hover .rev-important {
   opacity: 1;
+}
+/* a review row's status pill, then its CI pill */
+.rev-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+/* a review row's CI pill (StatusCell), a button opening its checks */
+.rev-ci {
+  border: none;
+  cursor: pointer;
+}
+.rev-ci:hover {
+  filter: brightness(0.95);
 }
 /* a PR opened by someone outside the organization (ICONS.contributor) */
 .rev-external {

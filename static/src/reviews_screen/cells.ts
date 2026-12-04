@@ -232,6 +232,9 @@ export function taskFullyMerged(
   });
 }
 
+// Status: the status pill (STATUS_META), then the PR's CI as a "CI" pill colored
+// by its checks (ReviewsScreen.rowCi), a click listing them, each linking to its
+// build (CiMenu)
 export class StatusCell extends Component {
   // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
   props = useProps({
@@ -241,7 +244,12 @@ export class StatusCell extends Component {
 
   code = usePlugin(CodePlugin);
   static template = xml`
-    <span t-if="this.row.loaded" class="dash-pr-state" t-att-class="this.meta.cls" t-out="this.meta.label"/>
+    <span t-if="this.row.loaded" class="rev-status">
+      <span class="dash-pr-state" t-att-class="this.meta.cls" t-out="this.meta.label"/>
+      <t t-set="ci" t-value="this.props.screen.rowCi(this.row)"/>
+      <button t-if="ci" class="dash-ci rev-ci" t-att-class="ci.cls" t-att-title="ci.title"
+              t-on-click.stop="(ev) => this.props.screen.openCiMenu(ev, ci.checks)"><span class="dash-ci-dot"/>CI</button>
+    </span>
     <span t-elif="!this.row.previous" class="brg-dash">—</span>`;
 
   get row(): ReviewRow {

@@ -32,12 +32,12 @@ import {
 } from "../workspaces_screen/dialogs.ts";
 import type { ReviewRow } from "./cells.ts";
 import type { RequestedPr } from "./reviews_plugin.ts";
-import type { PullRequestWire } from "../core/models.ts";
+import type { CiCheck, PullRequestWire } from "../core/models.ts";
 import type { PrRef } from "../core/code_plugin.ts";
 import type { RepoConfig, WorkspaceConfig } from "../core/config.ts";
 import type { PrTarget } from "../workspaces_screen/dialogs.ts";
 import { ActionsCell } from "../branches_screen/cells.ts";
-import type { ActionMenuDetail, MenuAction } from "../core/menus.ts";
+import type { ActionMenuDetail, CiMenuDetail, MenuAction } from "../core/menus.ts";
 import {
   BranchCell,
   RequestedPrCell,
@@ -488,6 +488,27 @@ export class ReviewsScreen extends Component {
   _repoLabel(github: string): string {
     const repo = (this.config.config.repos || []).find((r) => r.github === github);
     return repo ? repo.id : github;
+  }
+
+  // a row's PR's CI checks, as a "CI" pill next to its status: red if any check
+  // failed, else amber if any is running, else green; null until that PR's checks
+  // are known, and once it's closed or merged
+  rowCi(row: ReviewRow): { cls: string; title: string; checks: CiCheck[] } | null {
+    if (row.state !== "open" || this._statusKey(row) === "merged") return null;
+    const checks = (row.number && this.reviews.prInfo()[row.id]?.ci?.checks) || [];
+    if (!checks.length) return null;
+    const states = checks.map((c) => c.state);
+    const [cls, title] = states.includes("failure")
+      ? ["fail", "CI failed"]
+      : states.includes("pending")
+        ? ["run", "CI running"]
+        : ["pass", "CI passed"];
+    return { cls, title, checks };
+  }
+
+  openCiMenu(ev: MouseEvent, checks: CiCheck[]): void {
+    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect(); // the CI pill
+    appBus.dispatchEvent(new CustomEvent<CiMenuDetail>("ci-menu", { detail: { rect, checks } }));
   }
 
   // a task (group of rows) is "important" if any of its PRs is flagged

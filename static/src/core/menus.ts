@@ -133,12 +133,13 @@ export class ActionMenu extends Component {
 
 // The full per-check CI status of a PR (runbot, style, lint, security, install,
 // upgrade, l10n…), each row linking to its build. Opened via the appBus
-// "ci-menu" event with an anchor rect + the checks list; fixed-positioned (like
-// ActionMenu) so it escapes overflow-clipped containers.
+// "ci-menu" event with an anchor rect + the checks list, on hover or click (a
+// click elsewhere closes it); fixed-positioned (like ActionMenu) so it escapes
+// overflow-clipped containers.
 
 export class CiMenu extends Component {
   static template = xml`
-    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}"
+    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}"
          t-on-mouseenter="() => this.cancelClose()" t-on-mouseleave="() => this.scheduleClose()">
       <a t-foreach="this.checks()" t-as="c" t-key="c_index" class="ci-menu-item" t-att-class="c.state || 'unknown'"
          t-att-href="c.url || undefined" t-att-target="c.url ? '_blank' : undefined">
@@ -163,6 +164,7 @@ export class CiMenu extends Component {
         this.openMenu((e as CustomEvent<CiMenuDetail>).detail),
       );
       appBus.addEventListener("ci-menu-hide", () => this.scheduleClose());
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
