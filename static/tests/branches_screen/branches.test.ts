@@ -185,6 +185,35 @@ describe("Branches & PRs screen — listing", () => {
     expect(groupRows("local-only")[0].querySelector(".br-repo-link")).toBeNull();
   });
 
+  it("lists mergebot forward-ports under the branch they were ported from", async () => {
+    app = await mount({
+      "/api/prs": {
+        repos: [
+          {
+            id: "community",
+            github: "odoo/odoo",
+            prs: [
+              pr("odoo/odoo", 101, "feat-a"),
+              pr("odoo/odoo", 404, "20.0-feat-a-598464-fw"),
+              pr("odoo/odoo", 505, "saas-19.1-feat-a-x-Z9-fw"),
+              // a name merely ending in "-fw" is a branch of its own
+              pr("odoo/odoo", 606, "fix-fw"),
+            ],
+          },
+          PRS.repos[1],
+        ],
+      },
+    });
+    expect(groupNames()).toEqual(["feat-a", "master", "local-only", "fix-fw"]);
+    // the source branch's own rows first, then its forward-ports
+    expect(groupRows("feat-a").map((r) => r.querySelector(".pr-link")?.textContent)).toEqual([
+      "#101",
+      undefined,
+      "#404",
+      "#505",
+    ]);
+  });
+
   it("shows the empty state, and per-repo PR errors / a branch load failure", async () => {
     app = await mount({
       "/api/code/branches": { repos: [] },

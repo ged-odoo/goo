@@ -489,7 +489,7 @@ describe("Code tab — pull requests", () => {
     expect(card(app.root, "community").querySelector(".pr-state")!.textContent).toBe("open");
   });
 
-  it("Post r+ posts robodoo r+ on the checkout's PR", async () => {
+  it("Post r+ posts @robodoo r+ on the checkout's PR", async () => {
     await mountCode({
       prs: { community: [prWire()] },
       routes: { "/api/prs/r-plus": { ok: true } },

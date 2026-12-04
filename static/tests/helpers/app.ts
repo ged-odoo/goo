@@ -100,7 +100,8 @@ export async function mountApp(opts: MountAppOptions = {}): Promise<MountedApp> 
       return json({});
     }
     const route = routes[path];
-    const reply = typeof route === "function" ? route(body, call) : route;
+    // a function route may answer asynchronously, to hold a request in flight
+    const reply: unknown = await (typeof route === "function" ? route(body, call) : route);
     return reply instanceof Response ? reply : json(reply);
   };
   vi.stubGlobal("fetch", vi.fn(fetchFake));

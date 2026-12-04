@@ -35,6 +35,8 @@ export interface PullRequestWire {
   updated_at?: string;
   ci?: CiRollup | null;
   external?: boolean; // tracked PRs: authored by someone outside the repo's org
+  base?: string; // tracked PRs: the target branch
+  head_repo?: string; // tracked PRs: the "owner/name" repo the head branch lives in
 }
 
 // the normalized client-side PR (PullRequest.from)

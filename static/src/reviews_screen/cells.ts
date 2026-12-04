@@ -1,8 +1,8 @@
 // Rich cells for the Reviews list (see reviews.ts) — each receives { row, screen }.
-// `row` is a tracked PR (see ReviewsScreen.rows) and `screen` is the ReviewsScreen
-// instance (row actions live there). ActionsCell is deliberately NOT redefined
-// here — branches_screen/cells.ts's version only needs screen.hasRowMenu /
-// screen.openRowMenu, which are row-shape agnostic, so reviews.ts imports it as-is.
+// `row` is a tracked PR or one of its forward ports (see ReviewsScreen.rows) and
+// `screen` is the ReviewsScreen instance (row actions live there). The actions
+// column is branches_screen/cells.ts's ActionsCell: it only needs
+// screen.hasRowMenu / screen.openRowMenu, which are row-shape agnostic.
 
 import { Component, usePlugin, xml, useProps, t } from "@odoo/owl";
 import type { Type } from "@odoo/owl";
@@ -15,13 +15,19 @@ import type { ReviewsScreen } from "./reviews.ts";
 import { ICONS, m, mbIsRPlus } from "../core/common.ts";
 import { TaskButton } from "../core/task_button.ts";
 
-// one tracked PR as the Reviews list shows it (ReviewsScreen.allRows): the
-// config.reviews entry enriched with its fetched PR info + review status
+// one row of the Reviews list: a tracked PR (ReviewsScreen.allRows — the
+// config.reviews entry enriched with its fetched PR info + review status), or
+// one of its forward ports (ReviewsScreen.taskRows)
 export interface ReviewRow {
   id: string; // "github#number"
   github: string;
   number: number;
-  branch: string; // the PR's head branch, or `id` until its info has loaded
+  branch: string; // the task's: the tracked PR's head branch, or its `id` until loaded
+  version: string; // the PR's target branch ("" until known)
+  head: string; // the PR's own head branch ("" until known)
+  headUrl: string; // that branch on GitHub ("" until known)
+  forwardPort: boolean; // a forward port of a tracked PR, not tracked itself
+  previous: number; // >0: the row folding that many previous pull requests (no PR)
   title: string;
   url: string;
   state: string; // GitHub's: open | closed | merged ("" until loaded)
@@ -36,7 +42,10 @@ export interface ReviewRow {
 // cells/pulls may be missing on a partial matrix)
 export interface MergebotView {
   mergebot(): Record<string, string>;
-  mbForwardPorts(): Record<string, { cells?: { pulls?: PrRef[] }[] }[] | null>;
+  mbForwardPorts(): Record<
+    string,
+    { cells?: { pulls?: (PrRef & { status?: string })[] }[] }[] | null
+  >;
 }
 
 // Odoo's mergebot merges by pushing directly to the target branch and closing
@@ -46,6 +55,17 @@ export interface MergebotView {
 // (rare, e.g. someone merged by hand) fallback.
 export function isMerged(row: { state?: string }, mbState: string): boolean {
   return row.state === "merged" || mbState === "merged";
+}
+
+// whether a forward-port matrix cell's pull is merged, as its title says ("merged
+// at …"): known from the matrix alone, without asking mergebot about that PR
+export function matrixMerged(pull: { status?: string }): boolean {
+  return /^merged\b/i.test(pull.status || "");
+}
+
+// a forward-port matrix row's pulls in one repo
+export function forwardPortPulls(fp: ForwardPortRow, github: string): ForwardPortPull[] {
+  return (fp.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github);
 }
 
 // Requested of you: the PR's title (a link, with a draft badge) / its Track button.
@@ -91,56 +111,91 @@ export class TrackCell extends Component {
     </span>`;
 }
 
-// PR: "#number" link + title + open/closed/merged/draft state badge (a dash
-// placeholder while the tracked pair's info hasn't loaded yet).
-export class PrCell extends Component {
+// PR: "#number" link + title (a dash placeholder while the PR's info hasn't
+// loaded yet, a note for a forward port fw-bot hasn't opened yet).
+// ID: the row's PR, GitHub-style (odoo/odoo#123), linking to it
+export class IdCell extends Component {
+  props = useProps({
+    row: t.any() as Type<ReviewRow>,
+    screen: t.any() as Type<ReviewsScreen>,
+  });
+
+  static template = xml`
+    <a t-if="!this.props.row.previous" class="pr-link" target="_blank" t-att-href="this.props.row.url"
+       t-out="this.props.row.github + '#' + this.props.row.number"/>`;
+}
+
+// Title: the PR's title and draft / requested badges, or the toggle showing a
+// task's folded previous pull requests
+export class TitleCell extends Component {
   // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
   props = useProps({
     row: t.any() as Type<ReviewRow>,
     screen: t.any() as Type<ReviewsScreen>,
   });
 
-  code = usePlugin(CodePlugin);
   static template = xml`
-    <span class="rev-pr">
+    <button t-if="this.row.previous" type="button" class="rev-previous"
+            t-on-click.stop="() => this.props.screen.showPrevious(this.row.branch)"
+            t-out="this.previousLabel"/>
+    <span t-else="" class="rev-pr">
       <t t-if="this.row.loaded">
-        <a class="pr-link" target="_blank" t-att-href="this.row.url" t-out="'#' + this.row.number"/>
         <span class="rev-pr-title" t-out="this.row.title"/>
-        <span class="pr-state" t-att-class="this.state" t-out="this.state"/>
+        <span t-if="this.row.draft and this.row.state === 'open'" class="pr-state draft">draft</span>
         <span t-if="this.props.screen.isRequested(this.row)" class="pr-state open" title="GitHub lists this PR in your review requests">requested</span>
       </t>
-      <span t-else="" class="dim" t-out="'#' + this.row.number + '…'"/>
+      <span t-else="" class="dim">…</span>
     </span>`;
 
   get row(): ReviewRow {
     return this.props.row;
   }
 
-  get state(): string {
-    if (isMerged(this.row, this.code.mergebot()[`${this.row.github}#${this.row.number}`] || ""))
-      return "merged";
-    return this.row.draft && this.row.state === "open" ? "draft" : this.row.state;
+  get previousLabel(): string {
+    const n = this.row.previous;
+    return `Show ${n} previous pull request${n === 1 ? "" : "s"}`;
   }
 }
 
-// Status: the one primary indicator — merged > r+'d > reviewed > commented > to-review —
-// folding mergebot's r+ acknowledgement (mbIsRPlus, common.ts) and the review-
+// Branch: the PR's own head branch, linking to it on GitHub, with a button copying it.
+export class BranchCell extends Component {
+  props = useProps({
+    row: t.any() as Type<ReviewRow>,
+    screen: t.any() as Type<ReviewsScreen>,
+  });
+
+  copyIcon = m(ICONS.copy);
+  static template = xml`
+    <span t-if="this.props.row.head" class="rev-branch">
+      <a class="rev-branch-name" target="_blank" t-att-href="this.props.row.headUrl"
+         t-att-title="'open ' + this.props.row.head + ' on GitHub'" t-out="this.props.row.head"/>
+      <button type="button" class="rev-copy" title="copy the branch name"
+              t-on-click.stop="() => this.copy()"><t t-out="this.copyIcon"/></button>
+    </span>
+    <span t-elif="!this.props.row.previous" class="brg-dash">—</span>`;
+
+  copy(): void {
+    navigator.clipboard?.writeText(this.props.row.head);
+  }
+}
+
+// Status: the one primary indicator — merged > staged > r+'d > reviewed > commented >
+// to-review — folding mergebot's staging state, its r+ acknowledgement (mbIsRPlus, common.ts) and the review-
 // status fetch (ReviewsPlugin) into a single pill, in the existing dash-pr-state
 // category palette (blocked/progress/ready/merged) so it matches the rest of the app.
-// Exported as a pure function (not just the cell) so the screen's group-level
-// rollup can reuse the exact same precedence.
 export const STATUS_META: Record<StatusKey, { label: string; cls: string }> = {
   merged: { label: "Merged", cls: "merged" },
+  staged: { label: "Staged", cls: "ready" },
   rplus: { label: "R+'d", cls: "ready" },
   commented: { label: "Commented", cls: "progress" },
   reviewed: { label: "Reviewed", cls: "progress" },
   to_review: { label: "To review", cls: "blocked" },
 };
 
-// "merged" outranks everything else. mbIsRPlus also returns true for a
-// "merged" mbState, so merged must be caught here first or it'd be misfiled
-// as "rplus" instead.
-export type StatusKey = "merged" | "rplus" | "reviewed" | "commented" | "to_review";
+// "merged" outranks everything else, then "staged" (mergebot has put the PR in a
+// staging). mbIsRPlus also returns true for a "merged" or staged mbState, so both
+// must be caught here first or they'd be misfiled as "rplus" instead.
+export type StatusKey = "merged" | "staged" | "rplus" | "reviewed" | "commented" | "to_review";
 
 export function statusKey(
   row: { state?: string; reviewStatus?: ReviewStatus },
@@ -148,22 +203,11 @@ export function statusKey(
   mbDetail: string,
 ): StatusKey {
   if (isMerged(row, mbState)) return "merged";
+  if (mbState === "staged" || mbState === "staging") return "staged";
   if (mbIsRPlus(mbState, mbDetail)) return "rplus";
   if (row.reviewStatus === "reviewed") return "reviewed";
   if (row.reviewStatus === "commented") return "commented";
   return "to_review";
-}
-
-// the worst (least-done) of a set of status keys, in STATUS_META's precedence
-// order — shared by the screen's group rollup and this file's forward-port
-// per-branch rollup.
-const PRECEDENCE: StatusKey[] = ["to_review", "commented", "reviewed", "rplus", "merged"];
-export function worstStatusKey(keys: StatusKey[]): StatusKey {
-  let worst: StatusKey = "merged";
-  for (const k of keys) {
-    if (PRECEDENCE.indexOf(k) < PRECEDENCE.indexOf(worst)) worst = k;
-  }
-  return worst;
 }
 
 // true iff every row in a task is merged AND every forward port it has opened
@@ -181,9 +225,27 @@ export function taskFullyMerged(
     return (code.mbForwardPorts()[key] || []).every((fp) => {
       const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
       if (!pulls.length) return false;
-      return pulls.every((p) => code.mergebot()[`${p.github}#${p.number}`] === "merged");
+      return pulls.every(
+        (p) => matrixMerged(p) || code.mergebot()[`${p.github}#${p.number}`] === "merged",
+      );
     });
   });
+}
+
+// CI: the checks of the row's PR as a pill (ReviewsScreen.rowCi), a click
+// listing them, each linking to its build (CiMenu)
+export class CiCell extends Component {
+  // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
+  props = useProps({
+    row: t.any() as Type<ReviewRow>,
+    screen: t.any() as Type<ReviewsScreen>,
+  });
+
+  static template = xml`
+    <t t-set="ci" t-value="this.props.screen.rowCi(this.props.row)"/>
+    <button t-if="ci" class="dash-ci rev-ci" t-att-class="ci.cls"
+            t-on-click.stop="(ev) => this.props.screen.openCiMenu(ev, ci.checks)"><span class="dash-ci-dot"/><t t-out="ci.label"/></button>
+    <span t-elif="!this.props.row.previous" class="brg-dash">—</span>`;
 }
 
 export class StatusCell extends Component {
@@ -196,7 +258,7 @@ export class StatusCell extends Component {
   code = usePlugin(CodePlugin);
   static template = xml`
     <span t-if="this.row.loaded" class="dash-pr-state" t-att-class="this.meta.cls" t-out="this.meta.label"/>
-    <span t-else="" class="brg-dash">—</span>`;
+    <span t-elif="!this.row.previous" class="brg-dash">—</span>`;
 
   get row(): ReviewRow {
     return this.props.row;
@@ -216,69 +278,5 @@ export class StatusCell extends Component {
 
   get meta(): { label: string; cls: string } {
     return STATUS_META[statusKey(this.row, this.mbState, this.mbDetail)];
-  }
-}
-
-// Forward ports: once a tracked PR is merged, one small badge per subsequent-
-// branch row from the shared mergebot forward-port matrix (CodePlugin.mbForwardPorts
-// — the same data Branches & PRs' mergebot tooltip draws from). Each pull's own
-// to-review/reviewed/r+'d/merged status is computed exactly like the main
-// PR rows (StatusCell/statusKey) — the badge is colored and worst-of'd on that,
-// not the raw mergebot cell category — and a click opens a menu (built by the
-// screen, screen.openForwardPortMenu) with Create workspace / Open on GitHub /
-// Open on mergebot / Send r+, one set per repo the branch spans. A branch with
-// no PR opened yet renders as a plain, non-interactive placeholder.
-export class ForwardPortsCell extends Component {
-  // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
-  props = useProps({
-    row: t.any() as Type<ReviewRow>,
-    screen: t.any() as Type<ReviewsScreen>,
-  });
-
-  code = usePlugin(CodePlugin);
-  reviews = usePlugin(ReviewsPlugin);
-  static template = xml`
-    <span class="rev-fwports">
-      <t t-foreach="this.rows" t-as="fp" t-key="fp.branch">
-        <button t-if="this.hasPull(fp)" type="button" class="dash-pr-state" t-att-class="this.cls(fp)"
-                t-att-title="this.title(fp)"
-                t-on-click.stop="(ev) => this.props.screen.openForwardPortMenu(ev, this.props.row, fp)"
-                t-out="fp.branch"/>
-        <span t-else="" class="dash-pr-state other" t-att-title="fp.branch + ': not opened yet'" t-out="fp.branch"/>
-      </t>
-      <span t-if="!this.rows.length" class="brg-dash">—</span>
-    </span>`;
-
-  get rows(): ForwardPortRow[] {
-    const row = this.props.row;
-    const key = `${row.github}#${row.number}`;
-    if (!isMerged(row, this.code.mergebot()[key] || "")) return [];
-    return this.code.mbForwardPorts()[key] || [];
-  }
-
-  _pulls(fp: ForwardPortRow): ForwardPortPull[] {
-    return (fp.cells || []).flatMap((c) => c.pulls || []);
-  }
-
-  hasPull(fp: ForwardPortRow): boolean {
-    return this._pulls(fp).length > 0;
-  }
-
-  _pullStatusKey(pull: ForwardPortPull): StatusKey {
-    const key = `${pull.github}#${pull.number}`;
-    const mbState = this.code.mergebot()[key] || "";
-    const mbDetail = this.code.mbDetails()[key] || "";
-    const reviewStatus = this.reviews.reviewStatus()[key];
-    return statusKey({ reviewStatus }, mbState, mbDetail);
-  }
-
-  cls(fp: ForwardPortRow): string {
-    return STATUS_META[worstStatusKey(this._pulls(fp).map((p) => this._pullStatusKey(p)))].cls;
-  }
-
-  title(fp: ForwardPortRow): string {
-    return this._pulls(fp)
-      .map((p) => `${p.github}#${p.number}: ${STATUS_META[this._pullStatusKey(p)].label}`)
-      .join("\n");
   }
 }

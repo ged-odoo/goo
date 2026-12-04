@@ -1,9 +1,11 @@
 // Reviews: a curated watchlist of other people's PRs to review, r+, and follow
-// through to merge (config.reviews). One row per tracked PR, grouped by branch
-// name — the cross-repo convention a multi-repo task always shares — so a task
-// spanning several repos gets one group with a rollup status and a single
-// "create workspace for this task" action that resolves every repo's branch at
-// once (createWorkspaceFromPRs, workspaces_screen/dialogs.ts).
+// through to merge (config.reviews). One row per tracked PR, plus one per forward
+// port once it's merged, grouped by branch name (a forward-port under its source
+// branch's, see branchGroup) — the cross-repo convention a
+// multi-repo task always shares — so a task spanning several repos gets one group
+// with a single "create workspace for this task" action that
+// resolves every repo's branch at once (createWorkspaceFromPRs,
+// workspaces_screen/dialogs.ts).
 
 import { Component, computed, usePlugin, signal, useEffect, xml } from "@odoo/owl";
 import { CodePlugin } from "../core/code_plugin.ts";
@@ -29,27 +31,30 @@ import {
   syncReviewWorktree,
   REVIEW_CATEGORY,
 } from "../workspaces_screen/dialogs.ts";
-import { ActionsCell } from "../branches_screen/cells.ts";
 import type { ReviewRow } from "./cells.ts";
-import type { RequestedPr, SiblingPr } from "./reviews_plugin.ts";
+import type { RequestedPr } from "./reviews_plugin.ts";
+import type { CiCheck, PullRequestWire } from "../core/models.ts";
 import type { PrRef } from "../core/code_plugin.ts";
 import type { RepoConfig, WorkspaceConfig } from "../core/config.ts";
+import { branchGroup } from "../core/config.ts";
 import type { PrTarget } from "../workspaces_screen/dialogs.ts";
-import type { ActionMenuDetail, MenuAction } from "../core/menus.ts";
-import type { ForwardPortRow } from "../core/observed_models.ts";
+import { ActionsCell } from "../branches_screen/cells.ts";
+import type { ActionMenuDetail, CiMenuDetail, MenuAction } from "../core/menus.ts";
 import {
-  ForwardPortsCell,
+  BranchCell,
+  CiCell,
   RequestedPrCell,
   RequestedStatusCell,
   TrackCell,
+  forwardPortPulls,
   isMerged,
-  PrCell,
-  STATUS_META,
+  matrixMerged,
+  IdCell,
   StatusCell,
+  TitleCell,
   type StatusKey,
   statusKey,
   taskFullyMerged,
-  worstStatusKey,
 } from "./cells.ts";
 
 // a workspace target whose PR's repo is configured with a local checkout
@@ -106,6 +111,7 @@ export class ReviewsScreen extends Component {
             <option value="commented">Commented</option>
             <option value="reviewed">Reviewed</option>
             <option value="rplus">R+'d</option>
+            <option value="staged">Staged</option>
             <option value="merged">Merged</option>
           </select>
           <label class="rev-chk" title="show the PRs opened from outside the organization">
@@ -114,8 +120,12 @@ export class ReviewsScreen extends Component {
         </t>
         <t t-set-slot="top-right">
           <span class="meta" t-out="this.stamp"/>
-          <button class="pbtn danger" t-att-disabled="!this.mergedTaskCount" t-on-click="() => this.untrackAllMerged()">Untrack all merged (<t t-out="this.mergedTaskCount"/>)</button>
-          <button class="pbtn" t-on-click="() => this.refresh()"><t t-out="this.refreshIcon"/>Refresh</button>
+          <button t-if="this.mergedTaskCount" class="pbtn danger" t-on-click="() => this.untrackAllMerged()">Untrack all merged (<t t-out="this.mergedTaskCount"/>)</button>
+          <button class="pbtn rev-refresh" t-att-disabled="this.loads() > 0" t-on-click="() => this.refresh()">
+            <span t-if="this.loads() > 0" class="rev-refresh-spin"/>
+            <t t-else="" t-out="this.refreshIcon"/>
+            Refresh
+          </button>
         </t>
       </Panel>
       <div t-if="this.config.config.review_requests" class="rq-bar">
@@ -137,28 +147,28 @@ export class ReviewsScreen extends Component {
         <div t-if="this.reviews.error()" class="dim br-empty" t-out="'Failed to load: ' + this.reviews.error()"/>
         <div t-elif="!this.groupsView().length" class="dim br-empty">No PRs tracked yet — paste one above.</div>
         <div t-else="" class="br-card">
-          <div class="brg-table rev-table">
-            <RecordList recordset="this.rs" groupBy="this.groupByBranch"
+          <div class="brg-table rev-table rev-queue">
+            <RecordList recordset="this.rs" groupBy="this.groupByBranch" rowClass="this.rowClass"
                         collapsible="true" stateKey="'goo-review-queue-collapsed'">
               <t t-set-slot="group-header" t-slot-scope="scope">
+                <t t-set="task" t-value="this.taskOf(scope.g.key)"/>
                 <span class="rl-group-label" t-out="scope.g.key"/>
-                <span t-if="scope.g.rows.length > 1" class="dash-pr-state" t-att-class="this.rollup(scope.g.rows).cls" t-out="this.rollup(scope.g.rows).label"/>
-                <span t-if="scope.g.rows.some((r) => r.external)" class="rev-external"
+                <span t-if="task.some((r) => r.external)" class="rev-external"
                       title="opened by someone outside the organization"><t t-out="this.contributorIcon"/></span>
-                <TaskButton texts="this.taskTexts(scope.g.rows)"/>
-                <span class="rl-group-count" t-out="'(' + scope.g.rows.length + ')'"/>
-                <button class="rev-important" t-att-class="{on: this.isImportant(scope.g.rows)}"
-                        t-att-title="this.isImportant(scope.g.rows) ? 'unflag as important' : 'flag as important'"
-                        t-on-click.stop="(ev) => this.toggleImportant(scope.g.rows)"><t t-out="this.warningIcon"/></button>
+                <TaskButton texts="this.taskTexts(task)"/>
+                <span class="rl-group-count" t-out="'(' + this.taskPrCount(task) + ')'"/>
+                <button class="rev-important" t-att-class="{on: this.isImportant(task)}"
+                        t-att-title="this.isImportant(task) ? 'unflag as important' : 'flag as important'"
+                        t-on-click.stop="(ev) => this.toggleImportant(task)"><t t-out="this.warningIcon"/></button>
                 <button class="rev-review" t-att-class="this.reviewStateFor(scope.g.key)"
                         t-att-title="this.reviewTitleFor(scope.g.key)"
-                        t-on-click.stop="(ev) => this.onReviewIconClick(scope.g.rows)">
+                        t-on-click.stop="(ev) => this.onReviewIconClick(task)">
                   <t t-out="this.claudeIcon"/>
                   <span t-if="this.reviewScoreFor(scope.g.key) !== null" class="rev-score"
                         t-att-class="this.scoreClass(this.reviewScoreFor(scope.g.key))"
                         t-out="this.reviewScoreFor(scope.g.key)"/>
                 </button>
-                <button class="dash-kebab" title="task actions" t-on-click.stop="(ev) => this.openGroupMenu(ev, scope.g.rows)"><t t-out="this.kebabIcon"/></button>
+                <button class="dash-kebab" title="task actions" t-on-click.stop="(ev) => this.openGroupMenu(ev, task)"><t t-out="this.kebabIcon"/></button>
               </t>
             </RecordList>
           </div>
@@ -186,6 +196,8 @@ export class ReviewsScreen extends Component {
   statusFilter = signal(""); // "" = all
   showExternal = signal(true); // false hides the PRs opened from outside the organization
   requestQuery = signal(readRequestQuery());
+  loads = signal(0); // the screen's data loads in flight (spins + disables Refresh)
+  _inFlight = 0;
 
   // the requested PRs the External checkbox lets through
   visibleRequested = computed((): RequestedPr[] =>
@@ -210,9 +222,15 @@ export class ReviewsScreen extends Component {
         id: t.id,
         github: t.github,
         number: t.number,
-        // groups alone (by its own id) until its branch is known, so loading
-        // rows never transiently pile into one shared group
-        branch: info?.branch || t.id,
+        // the task key: the head branch, a forward-port's being its source
+        // branch's (branchGroup). Groups alone (by its own id) until the branch
+        // is known, so loading rows never transiently pile into one shared group
+        branch: info?.branch ? branchGroup(info.branch) : t.id,
+        version: info?.base || "",
+        head: info?.branch || "",
+        headUrl: this._branchUrl(info),
+        forwardPort: false,
+        previous: 0,
         title: info?.title || "",
         url: info?.url || `https://github.com/${t.github}/pull/${t.number}`,
         state: info?.state || "",
@@ -243,55 +261,226 @@ export class ReviewsScreen extends Component {
       .filter((g) => showExternal || !g.rows.some((r) => r.external));
   });
 
-  rows = (): ReviewRow[] => this.groupsView().flatMap((g) => g.rows);
+  rows = (): ReviewRow[] => this.groupsView().flatMap((g) => this.taskRows(g.rows));
   groupByBranch = (row: ReviewRow): string => row.branch;
 
-  // every forward-port pull across every merged tracked row — their own
-  // mergebot/review status needs its own fetch, since the tracked row's own
-  // fetch only covers the row's own PR, not what its forward-port matrix names.
-  forwardPortPairs = computed((): PrRef[] => {
-    const seen = new Set<string>();
-    const pairs: PrRef[] = [];
-    for (const row of this.allRows()) {
+  // a task's rows as listed: its tracked PRs, then — once one is merged — a row
+  // per forward port fw-bot opened in that PR's own repo, ordered by version (the
+  // matrix's branch order) then repo.
+  // The merged rows of the versions before the latest one with a PR are folded
+  // behind a "Show N previous pull requests" row (see expandedTasks) — their info
+  // is only fetched once shown.
+  taskRows(tracked: ReviewRow[]): ReviewRow[] {
+    const prInfo = this.reviews.prInfo();
+    const reviewStatus = this.reviews.reviewStatus();
+    // a tracked forward-port comes after its source's rows, at its version's
+    // place once the matrix lists it
+    const listed: { row: ReviewRow; order: number }[] = tracked.map((row) => ({
+      row,
+      order: row.head && row.head !== row.branch ? 0.5 : 0,
+    }));
+    const byId = new Map(listed.map((l) => [l.row.id, l]));
+    for (const row of tracked) {
       const key = `${row.github}#${row.number}`;
       if (!isMerged(row, this.code.mergebot()[key] || "")) continue;
-      for (const fp of this.code.mbForwardPorts()[key] || []) {
-        for (const pull of (fp.cells || []).flatMap((c) => c.pulls || [])) {
-          const k = `${pull.github}#${pull.number}`;
-          if (seen.has(k)) continue;
-          seen.add(k);
-          pairs.push({ github: pull.github, number: pull.number });
+      (this.code.mbForwardPorts()[key] || []).forEach((fp, i) => {
+        const base = { ...row, version: fp.branch, forwardPort: true, important: false };
+        for (const pull of forwardPortPulls(fp, row.github)) {
+          const id = `${pull.github}#${pull.number}`;
+          const known = byId.get(id);
+          if (known) {
+            known.order = Math.max(known.order, i + 1);
+            continue;
+          }
+          const info = prInfo[id];
+          const entry = {
+            order: i + 1,
+            row: {
+              ...base,
+              id,
+              number: pull.number,
+              head: info?.branch || "",
+              headUrl: this._branchUrl(info),
+              title: info?.title || "",
+              url: info?.url || this.code.pullRequestUrl(pull.github, pull.number),
+              state: matrixMerged(pull) ? "merged" : info?.state || "",
+              draft: info?.draft || false,
+              external: !!info?.external,
+              loaded: !!info,
+              reviewStatus: reviewStatus[id],
+              previous: 0,
+            },
+          };
+          listed.push(entry);
+          byId.set(id, entry);
         }
-      }
+      });
+    }
+    const repos = (this.config.config.repos || []).map((r) => r.github);
+    const repoOrder = (github: string) => {
+      const i = repos.indexOf(github);
+      return i < 0 ? repos.length : i;
+    };
+    listed.sort((a, b) => a.order - b.order || repoOrder(a.row.github) - repoOrder(b.row.github));
+    const latest = Math.max(...listed.map((l) => l.order));
+    const isPrevious = (l: { row: ReviewRow; order: number }) =>
+      l.order < latest && isMerged(l.row, this.code.mergebot()[l.row.id] || "");
+    const previous = listed.filter(isPrevious).length;
+    const branch = tracked[0].branch;
+    if (!previous || this.expandedTasks().has(branch)) return listed.map((l) => l.row);
+    const toggle: ReviewRow = {
+      ...tracked[0],
+      id: `${branch}|previous`,
+      github: "",
+      number: 0,
+      version: "",
+      head: "",
+      headUrl: "",
+      title: "",
+      url: "",
+      state: "",
+      draft: false,
+      external: false,
+      loaded: false,
+      reviewStatus: undefined,
+      important: false,
+      forwardPort: true,
+      previous,
+    };
+    return [toggle, ...listed.filter((l) => !isPrevious(l)).map((l) => l.row)];
+  }
+
+  // every PR a task lists: its tracked PRs and forward ports, folded ones included
+  taskPrCount(tracked: ReviewRow[]): number {
+    return this.taskRows(tracked).reduce((n, row) => n + (row.previous || (row.number ? 1 : 0)), 0);
+  }
+
+  // the tasks whose previous pull requests are shown (taskRows)
+  expandedTasks = signal<Set<string>>(new Set());
+
+  showPrevious(branch: string): void {
+    this.expandedTasks.set(new Set(this.expandedTasks()).add(branch));
+  }
+
+  // a PR's head branch on GitHub, in the repo it lives in ("" until known)
+  _branchUrl(info: PullRequestWire | undefined): string {
+    if (!info?.branch || !info.head_repo) return "";
+    return `https://github.com/${info.head_repo}/tree/${encodeURIComponent(info.branch)}`;
+  }
+
+  // a task's rows targeting one version (e.g. its community + enterprise forward
+  // ports) form a run, drawn as one block: "rev-run" plus where the row sits in it
+  versionRuns = computed((): Map<string, string> => {
+    const runs = new Map<string, string>();
+    const rows = this.rows();
+    const same = (a: ReviewRow | undefined, b: ReviewRow) =>
+      !!a && !!b.version && a.branch === b.branch && a.version === b.version;
+    rows.forEach((row, i) => {
+      const prev = same(rows[i - 1], row);
+      const next = same(rows[i + 1], row);
+      if (!prev && !next) return;
+      runs.set(
+        `${row.branch}|${row.id}`,
+        ["rev-run", prev ? "" : "rev-run-start", next ? "" : "rev-run-end"].join(" ").trim(),
+      );
+    });
+    return runs;
+  });
+
+  // keyed by task too: a PR can be listed in two tasks (tracked in its own, a
+  // forward port in another), and every task can have an "odoo/odoo@master"
+  // a row's classes: its version run, or "rev-fold" for the previous-PRs toggle
+  rowClass = (row: ReviewRow): string =>
+    row.previous ? "rev-fold" : this.versionRuns().get(`${row.branch}|${row.id}`) || "";
+
+  // a task's tracked rows (the ones its header acts on), shown or folded
+  taskOf(branch: string): ReviewRow[] {
+    return this.groupsView().find((g) => g.key === branch)?.rows || [];
+  }
+
+  // every forward port listed (folded previous ones excluded) — their info
+  // needs its own fetch, since the tracked row's own fetch only covers the row's
+  // own PR, not what its forward-port matrix names. `merged`: per the matrix.
+  forwardPortPairs = computed((): (PrRef & { merged: boolean })[] => {
+    const seen = new Set<string>();
+    const pairs: (PrRef & { merged: boolean })[] = [];
+    for (const row of this.rows()) {
+      if (!row.forwardPort || !row.number || seen.has(row.id)) continue;
+      seen.add(row.id);
+      pairs.push({ github: row.github, number: row.number, merged: row.state === "merged" });
     }
     return pairs;
   });
 
+  // the PRs whose mergebot state and review status are still worth asking: an
+  // open tracked PR (a merged one is just "Merged"), a forward port the matrix
+  // doesn't already show merged
+  _openTracked(tracked: readonly PrRef[]): PrRef[] {
+    const prInfo = this.reviews.prInfo();
+    return tracked.filter((t) => prInfo[`${t.github}#${t.number}`]?.state === "open");
+  }
+
+  _openForwardPorts(): PrRef[] {
+    return this.forwardPortPairs()
+      .filter((p) => !p.merged)
+      .map(({ github, number }) => ({ github, number }));
+  }
+
   _cell = (row: ReviewRow): { row: ReviewRow; screen: ReviewsScreen } => ({ row, screen: this });
   rs = recordset(this.rows, [
-    { name: "repo", label: "Repo", get: (r) => this._repoLabel(r.github) },
-    { name: "pr", label: "PR", component: PrCell, cellProps: this._cell },
+    {
+      name: "version",
+      label: "Version",
+      get: (r) => r.version || "—",
+    },
+    { name: "id", label: "ID", component: IdCell, cellProps: this._cell },
+    { name: "title", label: "Title", component: TitleCell, cellProps: this._cell },
+    { name: "branch", label: "Branch", component: BranchCell, cellProps: this._cell },
     { name: "status", label: "Status", component: StatusCell, cellProps: this._cell },
-    { name: "fwports", label: "Forward ports", component: ForwardPortsCell, cellProps: this._cell },
+    { name: "ci", label: "CI", component: CiCell, cellProps: this._cell },
     { name: "act", label: "", component: ActionsCell, cellProps: this._cell },
   ]);
 
+  // counts `load` among the loads in flight until it settles (through a plain
+  // field: reading `loads` here would make the calling effects depend on it)
+  async _watch(load: Promise<unknown>): Promise<void> {
+    this.loads.set(++this._inFlight);
+    try {
+      await load;
+    } finally {
+      this.loads.set(--this._inFlight);
+    }
+  }
+
+  // the cached data shows at once; these loads revalidate it (ReviewsPlugin,
+  // CodePlugin.loadMergebot) and only ask what's unknown or not yet re-asked
   setup(): void {
-    this.loadRequested();
+    this._watch(this.loadRequested());
     useEffect(() => {
       const tracked = this.config.config.reviews || [];
       if (!tracked.length) return;
-      this.reviews.loadPrInfo(tracked);
-      this.reviews.loadReviewStatus(tracked);
-      this.code.loadMergebot(tracked);
+      this._watch(
+        Promise.all([
+          this.reviews.loadPrInfo(tracked),
+          this.reviews.loadReviewStatus(this._openTracked(tracked)),
+          this.code.loadMergebot(tracked),
+        ]),
+      );
     });
     // once a tracked PR's forward-port matrix is known, fetch those PRs' own
-    // status too (re-runs as the matrix fills in, e.g. a forward-port opens later)
+    // info and status too (re-runs as the matrix fills in, e.g. a forward-port
+    // opens later)
     useEffect(() => {
       const pairs = this.forwardPortPairs();
       if (!pairs.length) return;
-      this.code.loadMergebot(pairs);
-      this.reviews.loadReviewStatus(pairs);
+      const open = this._openForwardPorts();
+      this._watch(
+        Promise.all([
+          this.reviews.loadPrInfo(pairs),
+          this.code.loadMergebot(open),
+          this.reviews.loadReviewStatus(open),
+        ]),
+      );
     });
     // seed each visible task's review status from the backend once (ClaudePlugin.prime
     // is itself a one-shot fetch, guarded internally) — after that, live SSE "claude"
@@ -316,9 +505,23 @@ export class ReviewsScreen extends Component {
     return repo ? repo.id : github;
   }
 
-  // worst-of across a group's rows, in STATUS_META's precedence order
-  rollup(rows: ReviewRow[]): { label: string; cls: string } {
-    return STATUS_META[worstStatusKey(rows.map((r) => this._statusKey(r)))];
+  // a row's PR's CI checks, as a pill: red if any check failed, else amber if
+  // any is running, else green; null until that PR's checks are known
+  rowCi(row: ReviewRow): { cls: string; label: string; checks: CiCheck[] } | null {
+    const checks = (row.number && this.reviews.prInfo()[row.id]?.ci?.checks) || [];
+    if (!checks.length) return null;
+    const states = checks.map((c) => c.state);
+    const [cls, label] = states.includes("failure")
+      ? ["fail", "Failed"]
+      : states.includes("pending")
+        ? ["run", "Running"]
+        : ["pass", "Passed"];
+    return { cls, label, checks };
+  }
+
+  openCiMenu(ev: MouseEvent, checks: CiCheck[]): void {
+    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect(); // the CI pill
+    appBus.dispatchEvent(new CustomEvent<CiMenuDetail>("ci-menu", { detail: { rect, checks } }));
   }
 
   // a task (group of rows) is "important" if any of its PRs is flagged
@@ -335,12 +538,12 @@ export class ReviewsScreen extends Component {
 
   // the tracked PRs the filters (status, External) let through
   get count(): string {
-    const n = this.rows().length;
+    const n = this.groupsView().reduce((sum, g) => sum + g.rows.length, 0);
     return `${n} PR${n === 1 ? "" : "s"}`;
   }
 
   get stamp(): string {
-    if (this.reviews.loading()) return "refreshing…";
+    if (this.loads()) return "refreshing…";
     return this.reviews.at() ? `updated ${timeAgo(new Date(this.reviews.at()).toISOString())}` : "";
   }
 
@@ -425,14 +628,20 @@ export class ReviewsScreen extends Component {
     await this.trackRef(ref);
   }
 
-  async trackRef(ref: PrRef): Promise<void> {
+  // tracks the PR a forward-port chain starts from, not the forward port itself:
+  // the task's other versions are listed as its forward-port rows
+  async trackRef(pasted: PrRef): Promise<void> {
+    const { source, linked } = await this.reviews.findLinked(pasted);
+    const ref = source || pasted;
+    const isSource = ref.github === pasted.github && ref.number === pasted.number;
     const added = this.reviews.track(this.config, ref.github, ref.number);
+    const via = isSource ? "" : `forward port of ${ref.github}#${ref.number}, `;
     if (!added) {
-      this.addPrNote.set("already tracked");
+      this.addPrNote.set(`${via}already tracked`);
       return;
     }
-    this.addPrNote.set("");
-    const { branch, siblings } = await this.discoverSiblings(ref);
+    this.addPrNote.set(isSource ? "" : `tracked its source, ${ref.github}#${ref.number}`);
+    const { branch, siblings } = await this.discoverSiblings(ref, linked);
     if (branch && this.config.config.auto_workspace_on_review) {
       const targets = [ref, ...siblings]
         .map((p) => ({ repo: this._repoFor(p.github), pull: p }))
@@ -448,41 +657,58 @@ export class ReviewsScreen extends Component {
     }
   }
 
-  // once a PR is tracked, look for a sibling PR on the same branch in every
-  // OTHER configured repo (the cross-repo task convention) and track those too
-  // — so adding one PR of a multi-repo task picks up the rest automatically.
-  // Returns the resolved branch (null if it couldn't be resolved at all) and
-  // the newly-tracked siblings, so addPr can also drive auto-workspace-creation.
-  async discoverSiblings(ref: PrRef): Promise<{ branch: string | null; siblings: SiblingPr[] }> {
+  // once a PR is tracked, track its related PRs in every OTHER configured repo
+  // too — so adding one PR of a multi-repo task picks up the rest automatically:
+  // the PR on the same branch (the cross-repo task convention) and `linked`, the
+  // PRs mergebot batches with it. Returns the resolved branch (null if it couldn't
+  // be resolved at all) and the newly-tracked siblings, so addPr can also drive
+  // auto-workspace-creation.
+  async discoverSiblings(
+    ref: PrRef,
+    linked: PrRef[],
+  ): Promise<{ branch: string | null; siblings: PrRef[] }> {
+    const otherRepos = new Set(
+      (this.config.config.repos || [])
+        .map((r) => r.github)
+        .filter((github) => github && github !== ref.github),
+    );
     const info = await this.reviews.fetchOne(ref);
-    if (!info?.branch) return { branch: null, siblings: [] };
-    const otherRepos = (this.config.config.repos || []).filter(
-      (r) => r.github && r.github !== ref.github,
-    );
-    const branch = info.branch;
-    if (!otherRepos.length) return { branch: info.branch, siblings: [] };
-    const siblings = await this.reviews.findSiblings(
-      otherRepos.map((r) => ({ github: r.github, branch })),
-    );
-    const added = siblings.filter((s) => this.reviews.track(this.config, s.github, s.number));
-    if (added.length)
-      this.addPrNote.set(
-        `+${added.length} related PR${added.length === 1 ? "" : "s"} found on "${info.branch}"`,
-      );
-    return { branch: info.branch, siblings: added };
+    const branch = info?.branch || null;
+    const sameBranch =
+      branch && otherRepos.size
+        ? await this.reviews.findSiblings([...otherRepos].map((github) => ({ github, branch })))
+        : [];
+    const track = (prs: PrRef[]): PrRef[] =>
+      prs
+        .filter((s) => otherRepos.has(s.github))
+        .filter((s) => this.reviews.track(this.config, s.github, s.number))
+        .map((s) => ({ github: s.github, number: s.number }));
+    const onBranch = track(sameBranch);
+    const onMergebot = track(linked);
+    const found = [
+      onBranch.length && `${onBranch.length} on "${branch}"`,
+      onMergebot.length && `${onMergebot.length} on mergebot`,
+    ].filter(Boolean);
+    if (found.length) {
+      const note = this.addPrNote();
+      this.addPrNote.set(`${note ? `${note}; ` : ""}related PRs found: ${found.join(", ")}`);
+    }
+    return { branch, siblings: [...onBranch, ...onMergebot] };
   }
 
   async refresh(): Promise<void> {
     const tracked = this.config.config.reviews || [];
-    const fpPairs = this.forwardPortPairs();
-    await Promise.all([
-      this.loadRequested(true),
-      this.reviews.loadPrInfo(tracked, true),
-      this.reviews.loadReviewStatus(tracked, true),
-      this.reviews.loadReviewStatus(fpPairs, true),
-      this.code.refreshStatuses([], [...tracked, ...fpPairs]),
-      this.tasks.reload(),
-    ]);
+    const fpPairs = this.forwardPortPairs().map(({ github, number }) => ({ github, number }));
+    const openFw = this._openForwardPorts();
+    await this._watch(
+      Promise.all([
+        this.loadRequested(true),
+        this.reviews.loadPrInfo([...tracked, ...fpPairs], true),
+        this.reviews.loadReviewStatus([...this._openTracked(tracked), ...openFw], true),
+        this.code.refreshStatuses([], [...tracked, ...openFw]),
+        this.tasks.reload(),
+      ]),
+    );
   }
 
   _dialogPlugins() {
@@ -726,8 +952,7 @@ export class ReviewsScreen extends Component {
   // drop the task's auto-created review workspace (createReviewWorkspace) once
   // nothing tracked still shares its branch — untracking every PR in a task
   // shouldn't leave its worktree/checkout behind forever. Skipped (does
-  // nothing) when another row on the same branch is still tracked (a
-  // multi-repo task untracked one row at a time via untrackRow) or when the
+  // nothing) when another row on the same branch is still tracked or when the
   // workspace is busy (removeSilently itself no-ops then) — the untrack action
   // was already confirmed, so this stays silent, same as cascade child removal.
   async _removeWorkspaceIfOrphaned(branch: string | undefined): Promise<void> {
@@ -758,10 +983,10 @@ export class ReviewsScreen extends Component {
     ];
     if (rows.length === 1) {
       const row = rows[0];
-      actions.push({ label: "Open on GitHub", onClick: () => window.open(row.url, "_blank") });
+      actions.push({ label: "Open on GitHub", href: row.url });
       actions.push({
         label: "Open on mergebot",
-        onClick: () => window.open(this.code.mergebotUrl(row.github, row.number), "_blank"),
+        href: this.code.mergebotUrl(row.github, row.number),
       });
     }
     actions.push({
@@ -774,69 +999,51 @@ export class ReviewsScreen extends Component {
     );
   }
 
-  hasRowMenu(): boolean {
-    return true;
+  hasRowMenu(row: ReviewRow): boolean {
+    return !row.previous;
   }
 
-  // a forward-port branch's menu: one Create workspace spanning every repo the
-  // branch's PRs are in, plus per-PR Open on GitHub / Open on mergebot / Send
-  // r+ (repo-suffixed only when the branch spans more than one repo).
-  openForwardPortMenu(ev: MouseEvent, row: ReviewRow, fp: ForwardPortRow): void {
-    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect(); // the branch badge
-    const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
-    const targets = pulls
-      .map((p) => ({ repo: this._repoFor(p.github), pull: { github: p.github, number: p.number } }))
-      .filter((t): t is RepoTarget => !!(t.repo && t.repo.path));
-    const actions: MenuAction[] = [];
-    if (targets.length)
-      actions.push({
-        label: "Create workspace",
-        onClick: () => createWorkspaceFromPRs(this._dialogPlugins(), targets),
-      });
-    for (const p of pulls) {
-      const suffix = pulls.length > 1 ? ` (${this._repoLabel(p.github)})` : "";
-      actions.push({
-        label: `Open on GitHub${suffix}`,
-        onClick: () => window.open(this.code.pullRequestUrl(p.github, p.number), "_blank"),
-      });
-      actions.push({
-        label: `Open on mergebot${suffix}`,
-        onClick: () => window.open(this.code.mergebotUrl(p.github, p.number), "_blank"),
-      });
-      actions.push({
-        label: `Send r+${suffix}`,
-        onClick: () => this.code.postRPlus(p.github, p.number),
-      });
-    }
-    appBus.dispatchEvent(
-      new CustomEvent<ActionMenuDetail>("action-menu", { detail: { rect, actions } }),
-    );
-  }
-
+  // a row's menu: Create workspace (a forward port's spans every repo's PR of its
+  // version), the PR on GitHub / mergebot / runbot, and a forward port's Send r+.
+  // Untracking is the task's (group header's) menu.
   openRowMenu(ev: MouseEvent, row: ReviewRow): void {
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect(); // the row's kebab
     const actions: MenuAction[] = [
-      { label: "Create workspace", onClick: () => this.createRowWorkspace(row) },
-      { label: "Open on GitHub", onClick: () => window.open(row.url, "_blank") },
+      {
+        label: "Create workspace",
+        onClick: () =>
+          row.forwardPort ? this.createForwardPortWorkspace(row) : this.createRowWorkspace(row),
+      },
+      { label: "Open on GitHub", href: row.url },
     ];
-    if (row.loaded)
+    if (row.loaded || row.forwardPort)
       actions.push({
         label: "Open on mergebot",
-        onClick: () => window.open(this.code.mergebotUrl(row.github, row.number), "_blank"),
+        href: this.code.mergebotUrl(row.github, row.number),
       });
-    actions.push({
-      label: "Untrack",
-      danger: true,
-      onClick: () => this.untrackRow(row),
-    });
+    if (row.head)
+      actions.push({
+        label: "Open on runbot",
+        href: `https://runbot.odoo.com/runbot/bundle/${encodeURIComponent(row.head)}`,
+      });
+    if (row.forwardPort)
+      actions.push({
+        label: "Send r+",
+        title: "post '@robodoo r+' on this PR to approve it for merge",
+        onClick: () => this.code.postRPlus(row.github, row.number),
+      });
     appBus.dispatchEvent(
       new CustomEvent<ActionMenuDetail>("action-menu", { detail: { rect, actions } }),
     );
   }
 
-  async untrackRow(row: ReviewRow): Promise<void> {
-    if (!(await this._confirmUntrack([row]))) return;
-    this.reviews.untrack(this.config, row.id);
-    await this._removeWorkspaceIfOrphaned(row.branch);
+  // a forward port's workspace spans every repo's PR of its task and version
+  createForwardPortWorkspace(row: ReviewRow): Promise<void> {
+    const rows = this.rows().filter(
+      (r) => r.forwardPort && r.branch === row.branch && r.version === row.version,
+    );
+    const targets = this._targetsFor(rows);
+    if (!targets.length) return this.createRowWorkspace(row);
+    return createWorkspaceFromPRs(this._dialogPlugins(), targets);
   }
 }

@@ -1,12 +1,13 @@
-import { Component, onMounted, signal, xml } from "@odoo/owl";
+import { Component, onMounted, onPatched, signal, xml } from "@odoo/owl";
 import { appBus } from "./common.ts";
 
 // The appBus payloads that open these menus (dispatched by the screens as
 // `new CustomEvent(name, { detail })`): the anchor's rect + the items to list.
 
-// one "action-menu" entry
+// one "action-menu" entry: a link opening `href` in a new tab, or a button
 export interface MenuAction {
   label: string;
+  href?: string;
   onClick?: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -46,17 +47,48 @@ export interface MbMenuDetail {
 
 type Timer = ReturnType<typeof setTimeout>;
 
+// Places a fixed-positioned menu against its opener's rect, clamped to the
+// viewport: below it, or above when it would overflow the bottom; its left edge
+// on the opener's, or its right edge with alignRight. Called once the menu holds
+// its items: their size is only known then.
+function placeMenu(el: HTMLElement, rect: DOMRect, alignRight = false): void {
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  let top = rect.bottom + 4;
+  if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
+  el.style.top = `${top}px`;
+  const left = alignRight ? rect.right - w : rect.left;
+  el.style.left = `${Math.max(12, Math.min(left, window.innerWidth - w - 12))}px`;
+}
+
+// One menu open at a time: opening one closes the others ("menu-open" on the
+// appBus names the menu that opened).
+function closeOnOtherMenu(menu: { close(): void }): void {
+  appBus.addEventListener("menu-open", (e) => {
+    if ((e as CustomEvent<unknown>).detail !== menu) menu.close();
+  });
+}
+
+function announceOpen(menu: object): void {
+  appBus.dispatchEvent(new CustomEvent("menu-open", { detail: menu }));
+}
+
 export class ActionMenu extends Component {
   static template = xml`
     <div class="dash-menu action-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}">
-      <button t-foreach="this.actions()" t-as="a" t-key="a_index" class="dash-menu-item"
-              t-att-class="{danger: a.danger}" t-att-disabled="a.disabled" t-att-title="a.title || ''"
-              t-on-click="() => this.select(a)" t-out="a.label"/>
+      <t t-foreach="this.actions()" t-as="a" t-key="a_index">
+        <a t-if="a.href" class="dash-menu-item" t-att-href="a.href" target="_blank" rel="noopener"
+           t-att-title="a.title || ''" t-on-click="() => this.open.set(false)" t-out="a.label"/>
+        <button t-else="" class="dash-menu-item"
+                t-att-class="{danger: a.danger}" t-att-disabled="a.disabled" t-att-title="a.title || ''"
+                t-on-click="() => this.select(a)" t-out="a.label"/>
+      </t>
     </div>`;
 
   open = signal(false);
   actions = signal<MenuAction[]>([]);
   _el: HTMLElement | null = null;
+  _anchor: DOMRect | null = null; // the opener's rect, placed against once rendered
 
   setup() {
     onMounted(() => {
@@ -64,26 +96,30 @@ export class ActionMenu extends Component {
       appBus.addEventListener("action-menu", (e) =>
         this.openMenu((e as CustomEvent<ActionMenuDetail>).detail),
       );
-      document.addEventListener("click", () => this.open.set(false));
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") this.open.set(false);
+        if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    // place once the DOM holds the new items: their size is only known then
+    onPatched(() => this.place());
   }
 
-  async openMenu({ rect, actions }: ActionMenuDetail) {
+  close() {
+    this.open.set(false);
+  }
+
+  openMenu({ rect, actions }: ActionMenuDetail) {
+    announceOpen(this);
+    this._anchor = rect;
     this.actions.set(actions);
     this.open.set(true);
-    await Promise.resolve(); // wait a tick so offsetWidth/Height reflect the items
-    const el = this._el!; // set in onMounted, before the listener that calls this
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    // open below the anchor; flip above if it would overflow the viewport bottom
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    // right-align the menu to the kebab, clamped to the viewport
-    el.style.left = `${Math.max(12, Math.min(rect.right - w, window.innerWidth - w - 12))}px`;
+  }
+
+  // right-aligned to the kebab
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor, true);
   }
 
   select(a: MenuAction) {
@@ -97,12 +133,13 @@ export class ActionMenu extends Component {
 
 // The full per-check CI status of a PR (runbot, style, lint, security, install,
 // upgrade, l10n…), each row linking to its build. Opened via the appBus
-// "ci-menu" event with an anchor rect + the checks list; fixed-positioned (like
-// ActionMenu) so it escapes overflow-clipped containers.
+// "ci-menu" event with an anchor rect + the checks list, on hover or click (a
+// click elsewhere closes it); fixed-positioned (like ActionMenu) so it escapes
+// overflow-clipped containers.
 
 export class CiMenu extends Component {
   static template = xml`
-    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}"
+    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}"
          t-on-mouseenter="() => this.cancelClose()" t-on-mouseleave="() => this.scheduleClose()">
       <a t-foreach="this.checks()" t-as="c" t-key="c_index" class="ci-menu-item" t-att-class="c.state || 'unknown'"
          t-att-href="c.url || undefined" t-att-target="c.url ? '_blank' : undefined">
@@ -115,6 +152,7 @@ export class CiMenu extends Component {
   open = signal(false);
   checks = signal<CiCheck[]>([]);
   _el: HTMLElement | null = null;
+  _anchor: DOMRect | null = null; // the opener's rect, placed against once rendered
   _closeTimer: Timer | null = null;
 
   setup() {
@@ -126,10 +164,13 @@ export class CiMenu extends Component {
         this.openMenu((e as CustomEvent<CiMenuDetail>).detail),
       );
       appBus.addEventListener("ci-menu-hide", () => this.scheduleClose());
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
 
   cancelClose() {
@@ -149,18 +190,17 @@ export class CiMenu extends Component {
     this.open.set(false);
   }
 
-  async openMenu({ rect, checks }: CiMenuDetail) {
+  openMenu({ rect, checks }: CiMenuDetail) {
     this.cancelClose(); // moving onto another badge cancels the pending close
+    announceOpen(this);
+    this._anchor = rect;
     this.checks.set(checks);
     this.open.set(true);
-    await Promise.resolve(); // let the list render so offsetWidth/Height are real
-    const el = this._el!; // set in onMounted, before the listener that calls this
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - w - 12))}px`;
+    this.place(); // already rendered when reopened on the same checks (no patch)
+  }
+
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor);
   }
 
   stateLabel(state: string): string {
@@ -191,6 +231,7 @@ export class MbMenu extends Component {
   open = signal(false);
   rows = signal<MbRow[]>([]);
   _el: HTMLElement | null = null;
+  _anchor: DOMRect | null = null; // the opener's rect, placed against once rendered
   _closeTimer: Timer | null = null;
 
   setup() {
@@ -205,7 +246,9 @@ export class MbMenu extends Component {
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
 
   cancelClose() {
@@ -225,18 +268,17 @@ export class MbMenu extends Component {
     this.open.set(false);
   }
 
-  async openMenu({ rect, rows }: MbMenuDetail) {
+  openMenu({ rect, rows }: MbMenuDetail) {
     this.cancelClose(); // moving onto another badge cancels the pending close
+    announceOpen(this);
+    this._anchor = rect;
     this.rows.set(rows);
     this.open.set(true);
-    await Promise.resolve(); // let the list render so offsetWidth/Height are real
-    const el = this._el!; // set in onMounted, before the listener that calls this
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - w - 12))}px`;
+    this.place(); // already rendered when reopened on the same rows (no patch)
+  }
+
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor);
   }
 
   // "blocked · Review, CI" — the state word, plus the unmet requirements when present

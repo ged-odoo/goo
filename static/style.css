@@ -1771,6 +1771,9 @@ body.col-resizing {
   background: var(--l-panel);
   color: var(--l-text);
 }
+a.dash-menu-item {
+  text-decoration: none;
+}
 .dash-menu-item.danger {
   color: var(--l-red);
 }
@@ -2979,7 +2982,6 @@ tr.active td.brg-commit {
   max-height: 40%;
   border-bottom: 1px solid var(--l-line);
 }
-/* the requested list and the watchlist share one column grid */
 .rev-table {
   width: 100%;
 }
@@ -2987,20 +2989,96 @@ tr.active td.brg-commit {
   width: 100%;
   table-layout: fixed;
 }
-.rev-table th:nth-child(1) {
+/* the watchlist (version, ID, title, branch, status, CI, kebab), laid out as a
+   grid (rows and groups flattened with display: contents): every column fits
+   its widest content but title and branch, which split the room left. */
+.rev-queue .rl-table {
+  display: grid;
+  grid-template-columns:
+    max-content max-content minmax(0, 1fr) minmax(0, 1fr)
+    max-content max-content max-content;
+}
+.rev-queue .rl-table :is(thead, tbody, tr) {
+  display: contents;
+}
+.rev-queue .rl-table :is(th, td) {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+.rev-queue .rl-group-head td {
+  grid-column: 1 / -1;
+}
+.rev-queue .rl-row td:last-child {
+  justify-content: flex-end;
+}
+.rev-queue .rev-branch {
+  display: flex;
+  min-width: 0;
+}
+.rev-queue .rev-branch-name {
+  max-width: none;
+  min-width: 0;
+}
+/* the row folding a task's previous pull requests (ReviewsScreen.taskRows): its
+   toggle spans the row */
+.rev-queue .rev-fold td {
+  display: none;
+}
+.rev-queue .rev-fold td:nth-child(3) {
+  display: flex;
+  grid-column: 1 / -1;
+  padding-left: 52px;
+}
+.rev-previous {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 12.5px;
+  color: var(--l-accent);
+  cursor: pointer;
+}
+.rev-previous:hover {
+  text-decoration: underline;
+}
+/* a run of rows targeting one version: no rule inside it, the version shown
+   once, and a bar spanning it down the version column */
+.rev-queue .rev-run:not(.rev-run-start) td {
+  border-top-color: transparent;
+}
+.rev-queue .rev-run:not(.rev-run-start) td:first-child {
+  color: transparent;
+}
+.rev-queue .rev-run td:first-child {
+  position: relative;
+}
+.rev-queue .rev-run td:first-child::before {
+  content: "";
+  position: absolute;
+  left: 40px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--l-accent-line);
+}
+.rev-queue .rev-run-start td:first-child::before {
+  top: 9px;
+  border-radius: 2px 2px 0 0;
+}
+.rev-queue .rev-run-end td:first-child::before {
+  bottom: 9px;
+  border-radius: 0 0 2px 2px;
+}
+.rev-queue .rev-pr-title {
+  max-width: none;
+  min-width: 0;
+}
+/* the requested list (repo, PR, status, author, updated, Track): the PR title
+   takes what the narrow status / author / updated / button columns leave */
+.rev-requested th:nth-child(1) {
   width: 140px;
 }
-.rev-table th:nth-child(3) {
-  width: 150px;
-}
-.rev-table th:nth-child(4) {
-  width: 420px;
-}
-.rev-table th:nth-child(5) {
-  width: 70px;
-}
-/* the requested list has its own columns (repo, PR, status, author, updated, Track): the PR
-   title takes what the narrow status / author / updated / button columns leave */
 .rev-requested th:nth-child(3) {
   width: 110px;
 }
@@ -3047,16 +3125,40 @@ tr.active td.brg-commit {
   white-space: nowrap;
   max-width: clamp(180px, 30vw, 520px);
 }
-.rev-fwports {
+.rev-branch {
   display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 5px;
+  gap: 4px;
+  min-width: 0;
 }
-.rev-fwports button.dash-pr-state {
+.rev-branch-name {
+  color: inherit;
+  text-decoration: none;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: clamp(140px, 22vw, 360px);
+}
+.rev-copy {
+  display: inline-flex;
+  flex: none;
+  padding: 2px;
   border: none;
+  background: none;
+  color: var(--l-text-faint);
   cursor: pointer;
-  font: inherit;
+}
+.rev-copy:hover {
+  color: inherit;
+}
+.rev-copy svg {
+  width: 13px;
+  height: 13px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
 }
 /* task "important" flag: a fixed-color hazard triangle (see ICONS.warning),
    hidden until the task row is hovered; once toggled on, it stays fully
@@ -3081,6 +3183,14 @@ tr.active td.brg-commit {
   opacity: 1;
 }
 /* a PR opened by someone outside the organization (ICONS.contributor) */
+/* a review row's CI pill (CiCell), a button opening its checks */
+.rev-ci {
+  border: none;
+  cursor: pointer;
+}
+.rev-ci:hover {
+  filter: brightness(0.95);
+}
 .rev-external {
   flex: none;
   display: inline-flex;
@@ -5294,7 +5404,8 @@ a.commit-detail-hash svg {
 }
 /* in-flight spinners shown inside workspace refresh buttons */
 .wt-refresh-spin,
-.ws-refresh-spin {
+.ws-refresh-spin,
+.rev-refresh-spin {
   width: 13px;
   height: 13px;
   flex: none;

@@ -2,12 +2,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountApp, type MountedApp, type Route } from "../helpers/app.ts";
 import {
   MERGEBOT,
+  PR_INFO,
   REVIEWS,
   REVIEW_ROUTES,
   mergebotRoute,
   prWire,
 } from "../helpers/reviews_fixtures.ts";
 import type { Config } from "../../src/core/config.ts";
+import type { PrRef } from "../../src/core/code_plugin.ts";
 
 let app: MountedApp;
 afterEach(() => app?.destroy());
@@ -31,6 +33,18 @@ const groupNames = (): string[] =>
   [...app.root.querySelectorAll(".rl-group-head .rl-group-label")].map(text);
 const button = (root: ParentNode, label: string): HTMLButtonElement =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === label)!;
+// a row's Version / Repo / PR / Branch / Status cells, as text
+const cols = (row: HTMLElement): string[] => [...row.querySelectorAll("td")].slice(0, 5).map(text);
+const kebab = (row: HTMLElement): HTMLButtonElement =>
+  row.querySelector<HTMLButtonElement>(".dash-kebab")!;
+// a task's "Show N previous pull requests" button
+const previousToggle = (branch: string): HTMLButtonElement =>
+  groupRows(branch)[0].querySelector<HTMLButtonElement>(".rev-previous")!;
+// an open menu's link entry's target
+const menuHref = (label: string): string | null =>
+  [...document.querySelectorAll<HTMLAnchorElement>(".action-menu a.dash-menu-item")]
+    .find((a) => text(a) === label)
+    ?.getAttribute("href") ?? null;
 const dialog = (): HTMLElement | null => document.querySelector(".dialog");
 const menuItems = (): string[] =>
   [...document.querySelectorAll(".action-menu .dash-menu-item")].map(text);
@@ -71,41 +85,102 @@ const REVIEW_WS = {
 const WITH_WS = { workspaces: [REVIEW_WS] } as unknown as Partial<Config>;
 
 describe("Reviews screen — the queue", () => {
-  it("groups tracked PRs by branch with their PR, status and forward-port cells", async () => {
+  it("shows each PR's CI in its row, its checks a click away", async () => {
+    const check = (context: string, state: string) => ({
+      context,
+      state,
+      url: `https://ci.example/${context}`,
+    });
+    const ci = (...checks: ReturnType<typeof check>[]) => ({ overall: "", runbot: "", checks });
+    const withCi: Record<string, ReturnType<typeof ci>> = {
+      "odoo/odoo#1": ci(check("ci/runbot", "pending"), check("ci/style", "success")),
+      "odoo/odoo#3": ci(check("ci/runbot", "success")),
+      "odoo/odoo#30": ci(check("ci/runbot", "success"), check("ci/style", "failure")),
+    };
+    app = await mount({
+      "/api/prs/info": (body: unknown) => {
+        const asked = (body as { prs: PrRef[] }).prs.map((p) => `${p.github}#${p.number}`);
+        return {
+          prs: PR_INFO.prs
+            .map((pr) => ({ ...pr, ci: withCi[`${pr.github}#${pr.number}`] ?? null }))
+            .filter((pr) => asked.includes(`${pr.github}#${pr.number}`)),
+        };
+      },
+    });
+    const pill = (row: HTMLElement) => row.querySelector<HTMLElement>(".rev-ci");
+    const [c, e] = groupRows("18.0-task-x");
+    expect([pill(c)!.className, text(pill(c))]).toEqual(["dash-ci rev-ci run", "Running"]);
+    expect(pill(e)).toBe(null); // no checks known: a dash
+    const [fold, fw] = groupRows("17.0-fix-y"); // the merged odoo/odoo#3 is folded
+    expect(text(pill(fw))).toBe("Failed");
+    await click(previousToggle("17.0-fix-y"));
+    expect(text(pill(groupRows("17.0-fix-y")[0]))).toBe("Passed");
+    expect(fold.isConnected).toBe(false);
+    expect(groupHead("17.0-fix-y").querySelector(".rev-ci")).toBe(null);
+
+    await click(pill(groupRows("17.0-fix-y")[1])!);
+    const items = [...document.querySelectorAll<HTMLAnchorElement>(".ci-menu .ci-menu-item")];
+    expect(
+      items.map((a) => [text(a.querySelector(".ci-menu-ctx")), a.getAttribute("href")]),
+    ).toEqual([
+      ["ci/runbot", "https://ci.example/ci/runbot"],
+      ["ci/style", "https://ci.example/ci/style"],
+    ]);
+    expect(document.querySelector(".ci-menu")!.classList.contains("hidden")).toBe(false);
+    await click(app.root.querySelector<HTMLElement>("h1")!); // a click elsewhere closes it
+    expect(document.querySelector(".ci-menu")!.classList.contains("hidden")).toBe(true);
+  });
+
+  it("groups tracked PRs by branch, one row per PR and forward port", async () => {
     app = await mount();
     expect(text(app.root.querySelector("h1"))).toBe("Reviews");
     expect(text(app.root.querySelector(".panel-inline-actions .sub"))).toBe("4 PRs");
     expect(groupNames()).toEqual(["18.0-task-x", "17.0-fix-y", "ext-branch"]);
 
-    // a multi-repo task: one row per repo, with a worst-of status rollup
+    // a multi-repo task: one row per repo, statuses on the rows only
     const head = groupHead("18.0-task-x");
-    expect(text(head.querySelector(".dash-pr-state"))).toBe("To review");
+    expect(head.querySelector(".dash-pr-state")).toBe(null);
     expect(text(head.querySelector(".rl-group-count"))).toBe("(2)");
     const [c, e] = groupRows("18.0-task-x");
-    expect(text(c.querySelector("td"))).toBe("community");
+    expect(cols(c)).toEqual(["18.0", "odoo/odoo#1", "Title 1", "18.0-task-x", "To review"]);
     expect(c.querySelector<HTMLAnchorElement>(".pr-link")?.href).toBe(
       "https://github.com/odoo/odoo/pull/1",
     );
-    expect(text(c.querySelector(".rev-pr-title"))).toBe("Title 1");
-    expect(text(e.querySelector(".pr-state"))).toBe("draft");
-    expect(text(e.querySelector("td:nth-child(3)"))).toBe("Reviewed");
-
-    // merged by mergebot (GitHub says closed): badge "merged", forward ports listed
-    const [merged] = groupRows("17.0-fix-y");
-    expect(text(merged.querySelector(".pr-state"))).toBe("merged");
-    expect(text(merged.querySelector("td:nth-child(3)"))).toBe("Merged");
-    const fp = merged.querySelector<HTMLButtonElement>(".rev-fwports button")!;
-    expect(text(fp)).toBe("18.0");
-    expect(fp.title).toBe("odoo/odoo#30: To review");
-    expect(merged.querySelector(".rev-fwports span.other")?.getAttribute("title")).toBe(
-      "saas-18.1: not opened yet",
+    expect(cols(e)).toEqual([
+      "18.0",
+      "odoo/enterprise#2",
+      "Title 2draft",
+      "18.0-task-x",
+      "Reviewed",
+    ]);
+    expect(c.querySelector<HTMLAnchorElement>(".rev-branch-name")?.href).toBe(
+      "https://github.com/odoo-dev/odoo/tree/18.0-task-x",
     );
+
+    // merged by mergebot (GitHub says closed), then the forward port fw-bot opened
+    // (none for the version it hasn't opened one in yet). The merged PR before the
+    // latest opened one is folded.
+    let rows = groupRows("17.0-fix-y");
+    expect(rows[0].classList.contains("rev-fold")).toBe(true);
+    expect(text(previousToggle("17.0-fix-y"))).toBe("Show 1 previous pull request");
+    // the count is the task's every PR, folded ones included
+    expect(text(groupHead("17.0-fix-y").querySelector(".rl-group-count"))).toBe("(2)");
+    expect(rows.slice(1).map(cols)).toEqual([
+      ["18.0", "odoo/odoo#30", "Title 30", "18.0-17.0-fix-y-fw", "To review"],
+    ]);
+    expect(kebab(rows[0])).toBeNull();
+    await click(previousToggle("17.0-fix-y"));
+    rows = groupRows("17.0-fix-y");
+    // the button is gone once the previous pull requests are shown
+    expect(rows.map((r) => cols(r)[2])).toEqual(["Title 3", "Title 30"]);
+    expect(cols(rows[0])).toEqual(["17.0", "odoo/odoo#3", "Title 3", "17.0-fix-y", "Merged"]);
+    expect(text(groupHead("17.0-fix-y").querySelector(".rl-group-count"))).toBe("(2)");
+    // the header acts on the tracked PR alone
     expect(groupHead("17.0-fix-y").querySelector(".rev-important.on")).not.toBeNull();
 
     // a repo that isn't configured shows its github slug; mergebot "ready" = r+'d
     const [ext] = groupRows("ext-branch");
-    expect(text(ext.querySelector("td"))).toBe("other/lib");
-    expect(text(ext.querySelector("td:nth-child(3)"))).toBe("R+'d");
+    expect(cols(ext)).toEqual(["main", "other/lib#4", "Title 4", "ext-branch", "R+'d"]);
 
     // the forward port's own status was fetched as well
     const asked = app
@@ -115,15 +190,139 @@ describe("Reviews screen — the queue", () => {
     expect(text(app.root.querySelector(".panel-top-right .meta"))).toBe("updated just now");
   });
 
+  it("lists a tracked mergebot forward-port under the task of its source branch", async () => {
+    const fw = prWire("odoo/odoo", 40, "saas-18.2-18.0-task-x-598464-fw", { base: "saas-18.2" });
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => ({
+          prs: [...PR_INFO.prs, fw].filter((p) =>
+            (body as { prs: PrRef[] }).prs.some(
+              (r) => r.github === p.github && r.number === p.number,
+            ),
+          ),
+        }),
+      },
+      { reviews: [...REVIEWS, { id: "odoo/odoo#40", github: "odoo/odoo", number: 40 }] },
+    );
+    expect(groupNames()).toEqual(["18.0-task-x", "17.0-fix-y", "ext-branch"]);
+    expect(groupRows("18.0-task-x").map((r) => cols(r)[1])).toEqual([
+      "odoo/odoo#1",
+      "odoo/enterprise#2",
+      "odoo/odoo#40",
+    ]);
+    // its own branch name is still the one shown on its row
+    expect(cols(groupRows("18.0-task-x")[2])[3]).toBe("saas-18.2-18.0-task-x-598464-fw");
+  });
+
+  it("fetches a folded previous pull request's info only once shown", async () => {
+    const [fw, pending] = MERGEBOT.forward_ports["odoo/odoo#3"];
+    const mergedFw = {
+      ...fw,
+      cells: [{ ...fw.cells[0], pulls: [{ ...fw.cells[0].pulls[0], status: "merged at today" }] }],
+    };
+    const open = {
+      ...pending,
+      cells: [
+        {
+          ...pending.cells[0],
+          pulls: [{ github: "odoo/odoo", number: 31, status: "", detail: "", category: "pending" }],
+        },
+      ],
+    };
+    app = await mount({
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        forward_ports: { "odoo/odoo#3": [mergedFw, open] },
+      }),
+    });
+    const asked = () =>
+      app
+        .callsTo("/api/prs/info")
+        .flatMap((c) => (c.body as { prs: PrRef[] }).prs.map((p) => p.number));
+    // 17.0 (tracked) and 18.0 are merged before saas-18.1, the latest opened
+    expect(groupRows("17.0-fix-y").map((r) => cols(r)[2])).toEqual([
+      "Show 2 previous pull requests",
+      "…",
+    ]);
+    expect(asked()).toContain(31);
+    expect(asked()).not.toContain(30);
+    await click(previousToggle("17.0-fix-y"));
+    expect(asked()).toContain(30);
+    expect(groupRows("17.0-fix-y").map((r) => cols(r)[0])).toEqual(["17.0", "18.0", "saas-18.1"]);
+  });
+
+  it("asks no mergebot page nor review status of a PR already known merged", async () => {
+    const [fw, pending] = MERGEBOT.forward_ports["odoo/odoo#3"];
+    const mergedFw = {
+      ...fw,
+      cells: [{ ...fw.cells[0], pulls: [{ ...fw.cells[0].pulls[0], status: "merged at today" }] }],
+    };
+    app = await mount({
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        forward_ports: { "odoo/odoo#3": [mergedFw, pending] },
+      }),
+    });
+    expect(cols(groupRows("17.0-fix-y")[1])[4]).toBe("Merged");
+    const asked = (route: string) =>
+      app
+        .callsTo(route)
+        .flatMap((c) => (c.body as { prs: PrRef[] }).prs.map((p) => `${p.github}#${p.number}`));
+    // the forward port: merged per the matrix; the tracked PR: closed on GitHub
+    expect(asked("/api/mergebot")).not.toContain("odoo/odoo#30");
+    expect(asked("/api/prs/review-status")).not.toContain("odoo/odoo#30");
+    expect(asked("/api/prs/review-status")).not.toContain("odoo/odoo#3");
+    expect(asked("/api/prs/review-status")).toContain("odoo/odoo#1");
+    expect(asked("/api/prs/info")).toContain("odoo/odoo#30"); // its title and branch
+  });
+
+  it("a reload paints the cached data at once, revalidating it with Refresh spinning", async () => {
+    app = await mount();
+    app.destroy();
+    const infoRoute = REVIEW_ROUTES["/api/prs/info"] as (body: unknown) => typeof PR_INFO;
+    let release = (): void => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    app = await mount({
+      "/api/prs/info": async (body: unknown) => {
+        await held;
+        const reply = infoRoute(body);
+        return { prs: reply.prs.map((p) => ({ ...p, title: `Fresh ${p.number}` })) };
+      },
+    });
+    const refresh = button(app.root, "Refresh");
+    expect(text(groupRows("18.0-task-x")[0].querySelector(".rev-pr-title"))).toBe("Title 1");
+    expect(refresh.disabled).toBe(true);
+    expect(refresh.querySelector(".rev-refresh-spin")).not.toBeNull();
+    // the closed (mergebot-merged) PR's info and state are final: not asked again
+    const asked = (route: string) =>
+      app
+        .callsTo(route)
+        .flatMap((c) => (c.body as { prs: PrRef[] }).prs.map((p) => `${p.github}#${p.number}`));
+    expect(asked("/api/prs/info").sort()).toEqual([
+      "odoo/enterprise#2",
+      "odoo/odoo#1",
+      "odoo/odoo#30",
+      "other/lib#4",
+    ]);
+    expect(asked("/api/mergebot")).not.toContain("odoo/odoo#3");
+    release();
+    await app.settle();
+    expect(text(groupRows("18.0-task-x")[0].querySelector(".rev-pr-title"))).toBe("Fresh 1");
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.querySelector(".rev-refresh-spin")).toBeNull();
+  });
+
   it("shows placeholders while a tracked PR's info hasn't loaded", async () => {
     app = await mount({ "/api/prs/info": { prs: [] } });
     // unloaded rows group alone, by their own id
     expect(groupNames()).toContain("odoo/odoo#1");
     const [row] = groupRows("odoo/odoo#1");
-    expect(text(row.querySelector(".rev-pr"))).toBe("#1…");
-    expect(text(row.querySelector("td:nth-child(3)"))).toBe("—");
+    expect(cols(row)).toEqual(["—", "odoo/odoo#1", "…", "—", "—"]);
     // a PR GitHub doesn't return is re-asked only when other state lands, not in a loop
-    expect(app.callsTo("/api/prs/info").length).toBeLessThan(5);
+    const asked = app.callsTo("/api/prs/info").length;
+    expect(asked).toBeLessThan(8);
+    await app.settle();
+    expect(app.callsTo("/api/prs/info")).toHaveLength(asked);
   });
 
   it("filters tasks by status (a task stays when any of its PRs matches)", async () => {
@@ -144,6 +343,21 @@ describe("Reviews screen — the queue", () => {
     expect(groupNames()).toEqual(["18.0-task-x"]);
     await pick("");
     expect(groupNames()).toHaveLength(3);
+  });
+
+  it("shows a PR in a mergebot staging as Staged, and filters on it", async () => {
+    app = await mount({
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        states: { ...MERGEBOT.states, "other/lib#4": "staged" },
+      }),
+    });
+    expect(cols(groupRows("ext-branch")[0])[4]).toBe("Staged");
+    const sel = app.root.querySelector<HTMLSelectElement>(".panel-filters select")!;
+    sel.value = "staged";
+    sel.dispatchEvent(new Event("change"));
+    await app.settle();
+    expect(groupNames()).toEqual(["ext-branch"]);
   });
 
   it("shows the empty state and a load failure", async () => {
@@ -217,15 +431,78 @@ describe("Reviews screen — adding a PR", () => {
     expect(app.callsTo("/api/prs/for-branches")[0].body).toEqual({
       branches: [{ github: "odoo/enterprise", branch: "19.0-new" }],
     });
-    expect(text(app.root.querySelector(".rev-add-note"))).toBe('+1 related PR found on "19.0-new"');
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe(
+      'related PRs found: 1 on "19.0-new"',
+    );
     expect(groupNames()).toEqual(["19.0-new"]);
+    // ordered by repo, as configured
     expect(groupRows("19.0-new").map((r) => text(r.querySelector(".pr-link")))).toEqual([
-      "#6",
-      "#5",
+      "odoo/odoo#5",
+      "odoo/enterprise#6",
     ]);
     expect(text(app.root.querySelector(".panel-inline-actions .sub"))).toBe("2 PRs");
     await savedConfig((c) =>
       expect(c.reviews.map((r) => r.id)).toEqual(["odoo/enterprise#6", "odoo/odoo#5"]),
+    );
+  });
+
+  it("picks up the PR mergebot links to the added one, whatever its branch", async () => {
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => ({
+          prs: (body as { prs: { number: number }[] }).prs.flatMap((p) =>
+            p.number === 5
+              ? [prWire("odoo/odoo", 5, "19.0-new")]
+              : p.number === 6
+                ? [prWire("odoo/enterprise", 6, "19.0-new-ent")]
+                : [],
+          ),
+        }),
+        "/api/prs/for-branches": { prs: [] },
+        "/api/mergebot/linked": { prs: [{ github: "odoo/enterprise", number: 6 }] },
+      },
+      { reviews: [] },
+    );
+    await addPr("odoo/odoo#5");
+    expect(app.callsTo("/api/mergebot/linked")[0].body).toEqual({
+      github: "odoo/odoo",
+      number: 5,
+    });
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe("related PRs found: 1 on mergebot");
+    await savedConfig((c) =>
+      expect(c.reviews.map((r) => r.id)).toEqual(["odoo/enterprise#6", "odoo/odoo#5"]),
+    );
+  });
+
+  it("tracks a pasted forward port's source PR instead", async () => {
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => ({
+          prs: (body as { prs: { number: number }[] }).prs.flatMap((p) =>
+            p.number === 5 ? [prWire("odoo/odoo", 5, "18.0-new")] : [],
+          ),
+        }),
+        "/api/prs/for-branches": { prs: [] },
+        "/api/mergebot/linked": {
+          source: { github: "odoo/odoo", number: 5 },
+          prs: [{ github: "odoo/enterprise", number: 6 }],
+        },
+      },
+      { reviews: [] },
+    );
+    await addPr("odoo/odoo#9");
+    expect(app.callsTo("/api/prs/for-branches")[0].body).toEqual({
+      branches: [{ github: "odoo/enterprise", branch: "18.0-new" }],
+    });
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe(
+      "tracked its source, odoo/odoo#5; related PRs found: 1 on mergebot",
+    );
+    await savedConfig((c) =>
+      expect(c.reviews.map((r) => r.id)).toEqual(["odoo/enterprise#6", "odoo/odoo#5"]),
+    );
+    await addPr("odoo/odoo#9");
+    expect(text(app.root.querySelector(".rev-add-note"))).toBe(
+      "forward port of odoo/odoo#5, already tracked",
     );
   });
 
@@ -345,7 +622,7 @@ describe("Reviews screen — task stage", () => {
     expect(pill.compareDocumentPosition(count) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("caches stages in localStorage: a reload shows them with no call to odoo.com", async () => {
+  it("caches stages: a reload shows them with no call to odoo.com", async () => {
     app = await mount({ "/api/prs/info": { prs }, "/api/tasks": tasksRoute }, { odoo_tasks: true });
     await vi.waitFor(() => expect(stages()).toEqual(["Odoo: In Progress"]));
     app.destroy();
@@ -449,21 +726,16 @@ describe("Reviews screen — untracking", () => {
 
   it("asks before untracking an unmerged PR (cancel keeps it, confirm drops it)", async () => {
     app = await mount();
-    const kebab = () => groupRows("ext-branch")[0].querySelector<HTMLButtonElement>(".dash-kebab")!;
-    await click(kebab());
-    expect(menuItems()).toEqual([
-      "Create workspace",
-      "Open on GitHub",
-      "Open on mergebot",
-      "Untrack",
-    ]);
-    await clickMenu("Untrack");
+    const untrack = async () => {
+      await click(groupHead("ext-branch").querySelector<HTMLButtonElement>(".dash-kebab")!);
+      await clickMenu("Untrack");
+    };
+    await untrack();
     expect(text(dialog()?.querySelector(".dialog-title"))).toBe("Untrack unmerged PR?");
     await clickDialog("Discard");
     expect(groupNames()).toContain("ext-branch");
 
-    await click(kebab());
-    await clickMenu("Untrack");
+    await untrack();
     await clickDialog("Untrack anyway");
     expect(groupNames()).not.toContain("ext-branch");
     expect(text(app.root.querySelector(".panel-inline-actions .sub"))).toBe("3 PRs");
@@ -490,7 +762,6 @@ describe("Reviews screen — untracking", () => {
   it("Untrack all merged drops every fully merged task after confirmation", async () => {
     app = await mount({ "/api/mergebot": ALL_MERGED });
     const btn = (): HTMLButtonElement => button(app.root, "Untrack all merged (1)");
-    expect(btn().disabled).toBe(false);
     await click(btn());
     expect(text(dialog()?.querySelector(".dialog-title"))).toBe("Untrack 1 fully-merged task?");
     await clickDialog("Discard");
@@ -498,7 +769,7 @@ describe("Reviews screen — untracking", () => {
     await click(btn());
     await clickDialog("Untrack");
     expect(groupNames()).toEqual(["18.0-task-x", "ext-branch"]);
-    expect(button(app.root, "Untrack all merged (0)").disabled).toBe(true);
+    expect(text(app.root).includes("Untrack all merged")).toBe(false);
   });
 
   it("untracking one PR of a multi-repo task asks for that task's group", async () => {
@@ -513,23 +784,24 @@ describe("Reviews screen — untracking", () => {
   });
 });
 
-describe("Reviews screen — row and forward-port menus", () => {
-  it("opens the PR and its mergebot page in a new tab", async () => {
-    const open = vi.fn();
-    vi.stubGlobal("open", open);
+describe("Reviews screen — row menus", () => {
+  it("links a tracked PR to GitHub, mergebot and runbot; untracking is the task's", async () => {
     app = await mount();
-    await click(groupRows("ext-branch")[0].querySelector<HTMLButtonElement>(".dash-kebab")!);
-    await clickMenu("Open on GitHub");
-    expect(open).toHaveBeenLastCalledWith("https://github.com/other/lib/pull/4", "_blank");
-    await click(groupRows("ext-branch")[0].querySelector<HTMLButtonElement>(".dash-kebab")!);
-    await clickMenu("Open on mergebot");
-    expect(String(open.mock.lastCall?.[0])).toContain("4");
-    expect(String(open.mock.lastCall?.[0])).toContain("mergebot");
+    await click(kebab(groupRows("ext-branch")[0]));
+    expect(menuItems()).toEqual([
+      "Create workspace",
+      "Open on GitHub",
+      "Open on mergebot",
+      "Open on runbot",
+    ]);
+    expect(menuHref("Open on GitHub")).toBe("https://github.com/other/lib/pull/4");
+    expect(menuHref("Open on mergebot")).toContain("/other/lib/pull/4");
+    expect(menuHref("Open on runbot")).toBe("https://runbot.odoo.com/runbot/bundle/ext-branch");
   });
 
   it("Create workspace explains when the PR's repo has no local checkout", async () => {
     app = await mount();
-    await click(groupRows("ext-branch")[0].querySelector<HTMLButtonElement>(".dash-kebab")!);
+    await click(kebab(groupRows("ext-branch")[0]));
     await clickMenu("Create workspace");
     expect(text(dialog()?.querySelector(".dialog-msg"))).toBe(
       "other/lib isn't a configured repo with a local checkout.",
@@ -558,27 +830,122 @@ describe("Reviews screen — row and forward-port menus", () => {
     expect(text(dialog()?.querySelector(".dialog-msg"))).toContain("community: ");
   });
 
-  it("a forward-port badge opens its menu; Send r+ posts the approval", async () => {
-    const open = vi.fn();
-    vi.stubGlobal("open", open);
+  it("a forward port's menu links it and sends r+", async () => {
     app = await mount({ "/api/prs/r-plus": { ok: true } });
-    const badge = () =>
-      groupRows("17.0-fix-y")[0].querySelector<HTMLButtonElement>(".rev-fwports button")!;
-    await click(badge());
+    await click(kebab(groupRows("17.0-fix-y")[1]));
     expect(menuItems()).toEqual([
       "Create workspace",
       "Open on GitHub",
       "Open on mergebot",
+      "Open on runbot",
       "Send r+",
     ]);
+    expect(menuHref("Open on GitHub")).toBe("https://github.com/odoo/odoo/pull/30");
+    expect(menuHref("Open on runbot")).toBe(
+      "https://runbot.odoo.com/runbot/bundle/18.0-17.0-fix-y-fw",
+    );
     await clickMenu("Send r+");
     expect(app.callsTo("/api/prs/r-plus")[0].body).toEqual({ repo: "odoo/odoo", number: 30 });
-    await click(badge());
-    await clickMenu("Open on GitHub");
-    expect(open).toHaveBeenLastCalledWith("https://github.com/odoo/odoo/pull/30", "_blank");
-    await click(badge());
-    await clickMenu("Open on mergebot");
-    expect(String(open.mock.lastCall?.[0])).toContain("30");
+  });
+
+  it("lists each repo's forward ports of a multi-repo task, by version then repo", async () => {
+    const pull = (github: string, number: number) => ({
+      github,
+      number,
+      status: "",
+      detail: "",
+      category: "pending",
+    });
+    const matrix = [
+      {
+        branch: "18.0",
+        cells: [
+          { repository: "odoo/odoo", pulls: [pull("odoo/odoo", 30)] },
+          { repository: "odoo/enterprise", pulls: [pull("odoo/enterprise", 31)] },
+        ],
+      },
+      {
+        branch: "saas-18.1",
+        cells: [
+          { repository: "odoo/odoo", pulls: [] },
+          { repository: "odoo/enterprise", pulls: [pull("odoo/enterprise", 32)] },
+        ],
+      },
+    ];
+    const mb = {
+      ...MERGEBOT,
+      states: { ...MERGEBOT.states, "odoo/enterprise#33": "merged" },
+      forward_ports: {
+        "odoo/odoo#3": matrix,
+        "odoo/enterprise#33": matrix,
+      },
+    };
+    app = await mount(
+      {
+        "/api/mergebot": mergebotRoute(mb),
+        "/api/prs/info": (body: unknown) => ({
+          prs: [
+            ...PR_INFO.prs,
+            prWire("odoo/enterprise", 33, "17.0-fix-y", { base: "17.0", state: "closed" }),
+            prWire("odoo/enterprise", 31, "18.0-17.0-fix-y-fw-ent"),
+          ].filter((p) =>
+            (body as { prs: PrRef[] }).prs.some(
+              (q) => q.github === p.github && q.number === p.number,
+            ),
+          ),
+        }),
+        "/api/prs/head": () =>
+          new Response(JSON.stringify({ ok: false, error: "no such PR" }), { status: 404 }),
+      },
+      {
+        reviews: [
+          ...REVIEWS,
+          { id: "odoo/enterprise#33", github: "odoo/enterprise", number: 33 },
+          // the forward port, tracked as a task of its own too
+          { id: "odoo/odoo#30", github: "odoo/odoo", number: 30 },
+        ],
+      },
+    );
+    await click(previousToggle("17.0-fix-y"));
+    const rows = groupRows("17.0-fix-y");
+    expect(rows.map((r) => cols(r).slice(0, 3))).toEqual([
+      ["17.0", "odoo/odoo#3", "Title 3"],
+      ["17.0", "odoo/enterprise#33", "Title 33"],
+      ["18.0", "odoo/odoo#30", "Title 30"],
+      ["18.0", "odoo/enterprise#31", "Title 31"],
+      ["saas-18.1", "odoo/enterprise#32", "…"],
+    ]);
+    // each version's rows are drawn as one block
+    expect(rows.map((r) => r.className.replace("rl-row", "").trim())).toEqual([
+      "rev-run rev-run-start",
+      "rev-run rev-run-end",
+      "rev-run rev-run-start",
+      "rev-run rev-run-end",
+      "",
+    ]);
+    // a lone version is no run, even where another task lists the same row in one
+    expect(groupRows("ext-branch")[0].className).not.toContain("rev-run");
+    expect(groupRows("18.0-17.0-fix-y-fw")[0].className).not.toContain("rev-run");
+    // a forward port's workspace spans every repo's PR of its version
+    await click(kebab(rows[3]));
+    await clickMenu("Create workspace");
+    expect(
+      app
+        .callsTo("/api/prs/head")
+        .map((c) => c.body)
+        .sort((a, b) => (a as { number: number }).number - (b as { number: number }).number),
+    ).toEqual([
+      { repo: "odoo/odoo", number: 30 },
+      { repo: "odoo/enterprise", number: 31 },
+    ]);
+  });
+
+  it("copies a row's branch name", async () => {
+    const writeText = vi.fn();
+    vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+    app = await mount();
+    await click(groupRows("17.0-fix-y")[1].querySelector<HTMLButtonElement>(".rev-copy")!);
+    expect(writeText).toHaveBeenCalledWith("18.0-17.0-fix-y-fw");
   });
 });
 

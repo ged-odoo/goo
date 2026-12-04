@@ -85,6 +85,25 @@ describe("ActionMenu", () => {
     await a.settle();
     expect(menu.classList.contains("hidden")).toBe(true);
   });
+
+  it("keeps a menu opened at the right edge inside the viewport, sized by its items", async () => {
+    const a = await boot();
+    const menu = a.root.querySelector<HTMLElement>(".action-menu")!;
+    // the menu is only as wide as the items it has rendered
+    vi.spyOn(menu, "offsetWidth", "get").mockImplementation(() =>
+      menu.querySelector(".dash-menu-item") ? 160 : 0,
+    );
+    const edge = { top: 100, bottom: 120, left: innerWidth - 30, right: innerWidth - 6 } as DOMRect;
+    appBus.dispatchEvent(
+      new CustomEvent("action-menu", {
+        detail: { rect: edge, actions: [{ label: "Open on GitHub", href: "https://x/1" }] },
+      }),
+    );
+    await a.settle();
+    expect(menu.style.left).toBe(`${innerWidth - 160 - 12}px`);
+    const link = menu.querySelector<HTMLAnchorElement>("a.dash-menu-item")!;
+    expect([link.href, link.target]).toEqual(["https://x/1", "_blank"]);
+  });
 });
 
 describe("CI and mergebot popovers", () => {
@@ -169,6 +188,44 @@ describe("CI and mergebot popovers", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
     await a.settle();
     expect(menu.classList.contains("hidden")).toBe(true);
+  });
+});
+
+describe("menus together", () => {
+  it("opening a menu closes the one already open", async () => {
+    const a = await boot();
+    const action = a.root.querySelector<HTMLElement>(".action-menu")!;
+    const ci = a.root.querySelector<HTMLElement>(".ci-menu")!;
+    const mb = a.root.querySelector<HTMLElement>(".mb-menu")!;
+    const shown = () => [action, ci, mb].filter((m) => !m.classList.contains("hidden"));
+    open("action-menu", { actions: [{ label: "x" }] });
+    await a.settle();
+    expect(shown()).toEqual([action]);
+    open("ci-menu", { checks: [{ context: "ci/runbot", state: "failure" }] });
+    await a.settle();
+    expect(shown()).toEqual([ci]);
+    open("mb-menu", { rows: [{ repo: "odoo", state: "ready", cls: "ready" }] });
+    await a.settle();
+    expect(shown()).toEqual([mb]);
+    open("action-menu", { actions: [{ label: "x" }] });
+    await a.settle();
+    expect(shown()).toEqual([action]);
+  });
+
+  it("keeps the CI popover inside the viewport, sized by its checks", async () => {
+    const a = await boot();
+    const menu = a.root.querySelector<HTMLElement>(".ci-menu")!;
+    vi.spyOn(menu, "offsetWidth", "get").mockImplementation(() =>
+      menu.querySelector(".ci-menu-item") ? 220 : 0,
+    );
+    const edge = { top: 100, bottom: 120, left: innerWidth - 60, right: innerWidth - 6 } as DOMRect;
+    appBus.dispatchEvent(
+      new CustomEvent("ci-menu", {
+        detail: { rect: edge, checks: [{ context: "ci/runbot", state: "failure" }] },
+      }),
+    );
+    await a.settle();
+    expect(menu.style.left).toBe(`${innerWidth - 220 - 12}px`);
   });
 });
 

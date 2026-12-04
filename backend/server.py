@@ -1896,6 +1896,18 @@ def _api_mergebot(body: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+@post_route("/api/mergebot/linked")
+def _api_mergebot_linked(body: dict[str, Any]) -> RouteResult:
+    """The forward-port source of {github, number} and the PRs mergebot batches with
+    that source (MergebotService.linked)."""
+    github, number = body.get("github"), body.get("number")
+    valid = isinstance(github, str) and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", github)
+    if not isinstance(github, str) or not valid or type(number) is not int or number <= 0:
+        return 400, {"ok": False, "error": "invalid repo or number"}
+    source, linked = MERGEBOT.linked(github, number)
+    return {"ok": True, "source": source, "prs": linked}
+
+
 @post_route("/api/runbot", "branches:list")
 def _api_runbot(body: dict[str, Any]) -> dict[str, Any]:
     return {

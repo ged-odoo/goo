@@ -347,7 +347,7 @@ class MergebotService:
                 )
             )
         states, details, forward_ports, reachable, missing = {}, {}, {}, set(), set()
-        for p, (state, detail, ports, supported) in zip(prs, results, strict=False):
+        for p, (state, detail, ports, _linked, supported) in zip(prs, results, strict=False):
             key = f"{p['github']}#{p['number']}"
             states[key] = state
             if detail:
@@ -374,10 +374,34 @@ class MergebotService:
         unsupported = sorted(missing - reachable)
         return states, details, forward_ports, unsupported
 
+    def linked(
+        self, github: str, number: int
+    ) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+        """(source, linked) for a PR: the {github, number} of the PR its forward-port
+        chain starts from in its own repo (itself unless it's a forward port), and of
+        the PRs mergebot batches with that source: the other pulls on the source's row
+        of the forward-port matrix (e.g. the enterprise PR of a community one). Always
+        re-scraped, refreshing the cached status too; (None, []) when the page can't
+        be read."""
+        key = f"{github}#{number}"
+        self.cache.invalidate(key)
+        _state, _detail, _ports, batch, supported = self.cache.get(
+            key, lambda: self._status(github, number)
+        )
+        if not supported:
+            self.cache.invalidate(key)  # 404 / transient: re-askable, as in statuses
+        return batch
+
     def _status(
         self, github: str, number: int
-    ) -> tuple[str, str, list[dict[str, Any]], bool | None]:
-        """(merge state, detail, forward ports, supported).
+    ) -> tuple[
+        str,
+        str,
+        list[dict[str, Any]],
+        tuple[dict[str, Any] | None, list[dict[str, Any]]],
+        bool | None,
+    ]:
+        """(merge state, detail, forward ports, (source, linked), supported).
 
         `supported` is False on a 404 and None on a transient failure. State is
         rendered inconsistently (a colored <p> for blocked/staged/ready/…, an alert
@@ -386,7 +410,7 @@ class MergebotService:
         """
         html, err = self.io.http_get(f"{MERGEBOT_BASE}/{github}/pull/{number}")
         if err:
-            return "", "", [], (False if "404" in err else None)
+            return "", "", [], (None, []), (False if "404" in err else None)
         state = ""
         for m in re.finditer(
             r'<\w+[^>]*class="[^"]*(?:\bbg-\w+|\balert\b)[^"]*"[^>]*>(.*?)</', html, re.S
@@ -398,7 +422,8 @@ class MergebotService:
             if word in MERGEBOT_STATES:
                 state = word
                 break
-        return state, self._blocked_reasons(html), self._forward_ports(html, github, number), True
+        ports, batch = self._matrix(html, github, number)
+        return state, self._blocked_reasons(html), ports, batch, True
 
     @staticmethod
     def _html_text(fragment: str) -> str:
@@ -414,8 +439,13 @@ class MergebotService:
             else ""
         )
 
-    def _forward_ports(self, html: str, github: str, number: int | str) -> list[dict[str, Any]]:
-        """Parse the forward-port matrix below a PR and return subsequent rows.
+    def _matrix(
+        self, html: str, github: str, number: int | str
+    ) -> tuple[list[dict[str, Any]], tuple[dict[str, Any] | None, list[dict[str, Any]]]]:
+        """Parse the forward-port matrix below a PR: (the rows after the PR's own,
+        (source, linked)). The matrix starts at the chain's source branch: `source` is
+        the {github, number} of the first pull of the PR's repo, `linked` those of the
+        other pulls on the source's row.
 
         Each row keeps one cell per repository because linked community/enterprise
         chains can progress independently. A cell can contain multiple PRs (conflict
@@ -427,22 +457,22 @@ class MergebotService:
             re.S | re.I,
         )
         if not table:
-            return []
+            return [], (None, [])
         table_html = table.group(1)
         head = re.search(r"<thead\b[^>]*>(.*?)</thead>", table_html, re.S | re.I)
         if not head:
-            return []
+            return [], (None, [])
         repositories = [
             self._html_text(body)
             for _, body in re.findall(r"<th\b([^>]*)>(.*?)</th>", head.group(1), re.S | re.I)
         ][1:]
         repositories = [repo for repo in repositories if re.fullmatch(r"[^/\s]+/[^/\s]+", repo)]
         if not repositories:
-            return []
+            return [], (None, [])
 
         body = re.search(r"<tbody\b[^>]*>(.*?)</tbody>", table_html, re.S | re.I)
         if not body:
-            return []
+            return [], (None, [])
         rows = []
         target_index = None
         wanted_number = int(number)
@@ -499,9 +529,22 @@ class MergebotService:
                 target_index = len(rows) - 1
 
         if target_index is None:
-            return []
-        # The target row itself is already represented by the workspace checkout.
-        return rows[target_index + 1 :]
+            return [], (None, [])
+        source_row, source = next(
+            (row, pull)
+            for row in rows
+            for cell in row["cells"]
+            for pull in cell["pulls"]
+            if pull["github"] == github
+        )
+        linked = [
+            {"github": pull["github"], "number": pull["number"]}
+            for cell in source_row["cells"]
+            for pull in cell["pulls"]
+            if pull is not source
+        ]
+        source = {"github": source["github"], "number": source["number"]}
+        return rows[target_index + 1 :], (source, linked)
 
     def _blocked_reasons(self, html: str) -> str:
         """The unmet merge requirements from the page's `todo` checklist: the labels

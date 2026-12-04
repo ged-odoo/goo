@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  isMerged,
-  statusKey,
-  worstStatusKey,
-  taskFullyMerged,
-} from "../../src/reviews_screen/cells.ts";
+import { isMerged, statusKey, taskFullyMerged } from "../../src/reviews_screen/cells.ts";
 import type { MergebotView } from "../../src/reviews_screen/cells.ts";
 
 describe("isMerged", () => {
@@ -30,6 +25,11 @@ describe("statusKey", () => {
     expect(statusKey({ state: "open" }, "merged", "")).toBe("merged");
   });
 
+  it("staged when mergebot has the PR in a staging", () => {
+    expect(statusKey({ state: "open" }, "staged", "")).toBe("staged");
+    expect(statusKey({ state: "open" }, "staging", "")).toBe("staged");
+  });
+
   it("rplus when mbState is r+'d and not itself a review request", () => {
     expect(statusKey({ state: "open" }, "approved", "")).toBe("rplus");
   });
@@ -50,22 +50,6 @@ describe("statusKey", () => {
 
   it("falls back to to_review", () => {
     expect(statusKey({ state: "open", reviewStatus: "to_review" }, "", "")).toBe("to_review");
-  });
-});
-
-describe("worstStatusKey", () => {
-  it("picks the least-done key across a set", () => {
-    expect(worstStatusKey(["merged", "rplus", "to_review"])).toBe("to_review");
-    // precedence order is to_review < commented < reviewed < rplus < merged, so "reviewed"
-    // is worse (less done) than "rplus" here, not the other way around
-    expect(worstStatusKey(["merged", "rplus", "reviewed"])).toBe("reviewed");
-    expect(worstStatusKey(["merged", "merged"])).toBe("merged");
-    // commented sits between to_review and reviewed
-    expect(worstStatusKey(["reviewed", "commented"])).toBe("commented");
-  });
-
-  it("defaults to merged (best) for an empty set", () => {
-    expect(worstStatusKey([])).toBe("merged");
   });
 });
 

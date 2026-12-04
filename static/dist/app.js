@@ -240,6 +240,10 @@ var SECTIONS = [
 ];
 var MERGEBOT = "https://mergebot.odoo.com";
 var BASE_BRANCH_RE = /^(master|\d+\.\d+|saas-\d+\.\d+)$/;
+var FORWARD_PORT_RE = /^(?:master|\d+\.\d+|saas-\d+\.\d+)-(.+)-(?:\d+|[\w-]{4})-fw$/;
+function branchGroup(name) {
+  return FORWARD_PORT_RE.exec(name)?.[1] ?? name;
+}
 var ARCHIVED_CATEGORY = "archived";
 function baseBranchOf(branch) {
   return (/^(saas-\d+\.\d+|\d+\.\d+|master)/.exec(branch) || ["", "master"])[1];
@@ -1808,13 +1812,13 @@ var StorePlugin = class extends Plugin {
       return { repo, branch, current, matches: current === branch, dirty: !!(rec && rec.dirty()) };
     });
     const active = this.activeRun();
-    const run = active && active.workspace === tgt.id ? active : null;
+    const run2 = active && active.workspace === tgt.id ? active : null;
     return {
       target: tgt,
       checkouts,
       server: this.serverFor(tgt),
       db: null,
-      run,
+      run: run2,
       claude: null
     };
   }
@@ -2167,6 +2171,44 @@ var Dialog = class extends Component {
   }
 };
 
+// static/src/core/idb.ts
+var DB_NAME = "goo";
+var STORE = "cache";
+var opening = null;
+function open() {
+  opening ??= new Promise((resolve) => {
+    try {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+  return opening;
+}
+async function run(mode, op) {
+  const db = await open();
+  if (!db) return void 0;
+  return new Promise((resolve) => {
+    try {
+      const req = op(db.transaction(STORE, mode).objectStore(STORE));
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(void 0);
+    } catch {
+      resolve(void 0);
+    }
+  });
+}
+async function cachePut(key, value) {
+  const copy = JSON.parse(JSON.stringify(value));
+  await run("readwrite", (s) => s.put(copy, key));
+}
+async function cacheGet(key) {
+  return run("readonly", (s) => s.get(key));
+}
+
 // static/src/core/models.ts
 var prKey = (github, number) => `${github}#${number}`;
 var branchKey = (repo, name) => `${repo}:${name}`;
@@ -2194,6 +2236,7 @@ var PullRequest = {
 
 // static/src/core/code_plugin.ts
 var PRS_CACHE_KEY = "oo-prs-cache";
+var MERGEBOT_CACHE_KEY = "oo-mergebot-cache";
 var WORKSPACE_REFRESH_TTL = 10 * 60 * 1e3;
 var CodePlugin = class extends Plugin {
   static sequence = 3;
@@ -2215,7 +2258,9 @@ var CodePlugin = class extends Plugin {
   // "github#number" -> subsequent branch rows
   runbot = this.store.runbot;
   // branch name -> runbot status
-  at = signal(this._cache()?.at || 0);
+  at = signal(0);
+  _branchCacheAt = 0;
+  // the cached branch snapshot's stamp, 0 while none is cached
   // branchKey -> a PR resolved by head ref (forward ports / colleagues' PRs the
   // authored `prs()` fetch misses), or null once looked up and none was found (so
   // we don't re-ask). Overlaid onto the authored prIndex in `_groups()`.
@@ -2244,31 +2289,58 @@ var CodePlugin = class extends Plugin {
   _workspaceLoads = /* @__PURE__ */ new Map();
   _headPending = /* @__PURE__ */ new Set();
   // branchKeys a head-ref PR lookup is asking right now
+  _mbAsked = /* @__PURE__ */ new Set();
+  // "github#number"s whose mergebot state was asked this session
+  _hydrated = Promise.resolve();
   // grouped, sorted view model — recomputed only when its inputs change
   groups = computed(() => this._groups());
-  // hydrate the store from the instant-paint cache once, so a reload doesn't flash
-  // empty until the branch fetch lands (branches are local git — uncached server-side).
-  // The cached snapshots carry an old stamp, so the fresh fetch's later `at` wins.
   setup() {
-    const c = this._cache();
-    if (c && c.branchRepos) {
-      const repos = c.branchRepos.map((r) => ({ ...r, push_github: r.pushGithub }));
-      this.store.mergeRepoStatus(repos, c.at || 0, { authoritative: false });
+    this._hydrated = this._hydrate();
+  }
+  // hydrate the store from the cache once, so a reload doesn't flash empty until
+  // the fetches land: the branches (local git, uncached server-side) and the
+  // mergebot states. The cached branch snapshots carry an old stamp, so a fresh
+  // fetch's later `at` wins even if it lands first; loadMergebot waits for this.
+  async _hydrate() {
+    const [branches, mergebot] = await Promise.all([
+      cacheGet(PRS_CACHE_KEY),
+      cacheGet(MERGEBOT_CACHE_KEY)
+    ]);
+    if (branches?.at && branches.branchRepos) {
+      const repos = branches.branchRepos.map((r) => ({ ...r, push_github: r.pushGithub }));
+      this.store.mergeRepoStatus(repos, branches.at, { authoritative: false });
+      this._branchCacheAt = branches.at;
+      if (!this.at()) this.at.set(branches.at);
+    }
+    if (mergebot) {
+      this.store.mergeMergebot(mergebot.states, mergebot.details, mergebot.forwardPorts);
     }
   }
-  // mergebot state for the given PRs. Only fetch what we don't already hold and
-  // isn't already in flight — that `have`-based dedup is what stops the screens'
-  // load effects (which re-run when the signal updates) from looping. An armed one-shot
-  // refresh widens the batch to the given PRs in scope (held ones included) and asks
-  // the server to re-scrape; the held badges stay visible and update in place.
+  // keep the cached branch snapshot in step with the store; `at` stamps a fresh
+  // full fetch, otherwise only an existing snapshot is updated
+  _saveBranches(at = this._branchCacheAt) {
+    if (!at) return;
+    this._branchCacheAt = at;
+    cachePut(PRS_CACHE_KEY, { at, branchRepos: this.store.repoStatusList() });
+  }
+  // mergebot state for the given PRs. Only fetch what we don't already hold, or
+  // only hold from the cache and haven't re-asked this session (a merged PR's is
+  // final: kept as cached), and isn't already in flight — that dedup is what stops
+  // the screens' load effects (which re-run when the signal updates) from looping.
+  // An armed one-shot refresh widens the batch to the given PRs in scope (held ones
+  // included) and asks the server to re-scrape; the held badges stay visible and
+  // update in place.
   async loadMergebot(prs) {
+    await this._hydrated;
     const refresh = this._mbRefresh;
     const inScope = (k) => refresh === true || refresh instanceof Set && refresh.has(k);
     const have = this.mergebot();
     const forwardPorts = this.mbForwardPorts();
     const todo = prs.filter((p) => {
       const k = `${p.github}#${p.number}`;
-      return (inScope(k) || !(k in have) || !(k in forwardPorts)) && !this.store.mbPending.has(k);
+      if (this.store.mbPending.has(k)) return false;
+      if (inScope(k) || !(k in have) || !(k in forwardPorts)) return true;
+      return !this._mbAsked.has(k) && have[k] !== "merged";
     });
     if (!todo.length) return;
     this._mbRefresh = null;
@@ -2285,9 +2357,17 @@ var CodePlugin = class extends Plugin {
         Object.entries(rawForwardPorts).filter(([k]) => k in states)
       );
       this.store.mergeMergebot(states, details, forwardPorts2);
+      cachePut(MERGEBOT_CACHE_KEY, {
+        states: this.mergebot(),
+        details: this.mbDetails(),
+        forwardPorts: this.mbForwardPorts()
+      });
     } catch {
     } finally {
-      keys.forEach((k) => this.store.mbPending.delete(k));
+      keys.forEach((k) => {
+        this.store.mbPending.delete(k);
+        this._mbAsked.add(k);
+      });
     }
   }
   // runbot status for the given branches — same dedup + one-shot refresh as
@@ -2344,16 +2424,6 @@ var CodePlugin = class extends Plugin {
   isExternalRepo(github) {
     return !!github && !!this.config.config.repos.find((r) => r.github === github)?.external;
   }
-  // last-known branches, kept only for an instant first paint on reload (PRs are
-  // now server-cached and always fetched fresh, so they're no longer stored here)
-  _cache() {
-    try {
-      const c = JSON.parse(localStorage.getItem(PRS_CACHE_KEY) ?? "null");
-      return c && c.at && c.branchRepos ? c : null;
-    } catch {
-      return null;
-    }
-  }
   // Branches come from local git (fast, volatile) and PRs/runbot/mergebot are now
   // cached server-side, so we simply request everything and let the backend decide
   // freshness. `force` (the manual Refresh) passes refresh:true to bypass the cache.
@@ -2402,10 +2472,7 @@ var CodePlugin = class extends Plugin {
     const [ok] = await Promise.all([branchesP, prsP]);
     this.loading.set(false);
     this.at.set(at);
-    if (ok) {
-      const branchRepos = this.store.repoStatusList();
-      localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ at, branchRepos }));
-    }
+    if (ok) this._saveBranches(at);
     this.loadHeadPrs(force, branchRepoIds, headKeys);
   }
   // Look up PRs by head ref for branches an authored `prs()` fetch left without one
@@ -2538,11 +2605,7 @@ var CodePlugin = class extends Plugin {
     try {
       const b = await postJSON("/api/code/branches", { repos });
       this.store.mergeRepoStatus(b.repos, at, { authoritative: false });
-      const cache = this._cache();
-      if (cache) {
-        const branchRepos = this.store.repoStatusList();
-        localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ ...cache, branchRepos }));
-      }
+      this._saveBranches();
     } catch (e) {
       this.error.set(e.message);
     }
@@ -2674,10 +2737,10 @@ var CodePlugin = class extends Plugin {
     return this.config.repoByGithub(github)?.pullRequestUrl(number) ?? repoUrls.pullRequest(github, number);
   }
   async postRPlus(github, number) {
-    this.eventLog.add(`posting robodoo r+ on PR #${number} (${github})`);
+    this.eventLog.add(`posting @robodoo r+ on PR #${number} (${github})`);
     try {
       await postJSON("/api/prs/r-plus", { repo: github, number });
-      this.eventLog.add(`posted robodoo r+ on PR #${number} (${github})`);
+      this.eventLog.add(`posted @robodoo r+ on PR #${number} (${github})`);
       return true;
     } catch (e) {
       this.eventLog.add(
@@ -2845,11 +2908,7 @@ ${head.body}` : head.subject;
   // reload would re-fetch every branch's runbot badge, which is pointless here
   _dropBranch(repo, branch) {
     this.store.dropBranch(repo, branch);
-    const cache = this._cache();
-    if (cache) {
-      const branchRepos = this.store.repoStatusList();
-      localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ ...cache, branchRepos }));
-    }
+    this._saveBranches();
   }
   async deleteBranch(branch, repo, path, deleteRemote = false) {
     const scope = deleteRemote ? `locally and on the ${this._pushRemote(path)} remote` : "locally";
@@ -6205,7 +6264,8 @@ var BranchesScreen = class extends Component {
   sortKey = signal("update");
   // the one sortable column (kept as state for the header API)
   // ── the union rows, grouped by branch name ──
-  // One group per branch name; each carries its rows and is "active" when the
+  // One group per branch name (forward-ports join their source branch, see
+  // branchGroup); each carries its rows and is "active" when the
   // branch is checked out in any repo. A branch's PR rides its local row (prIndex
   // join); authored PRs with no local branch anywhere become PR-only rows.
   groups = computed(() => {
@@ -6213,7 +6273,8 @@ var BranchesScreen = class extends Component {
     const repoFilter = this.repoFilter();
     const q = this.search().trim().toLowerCase();
     const byBranch = /* @__PURE__ */ new Map();
-    const push = (name, row) => {
+    const push = (row) => {
+      const name = branchGroup(row.branch);
       if (!byBranch.has(name)) byBranch.set(name, []);
       byBranch.get(name).push(row);
     };
@@ -6228,7 +6289,7 @@ var BranchesScreen = class extends Component {
         const prs = prsIndex[`${repo.id}:${b.name}`] || (pr ? [pr] : []);
         const hay = `${b.name} ${repo.id}` + prs.map((p) => ` ${p.title} #${p.number}`).join("");
         if (q && !hay.toLowerCase().includes(q)) continue;
-        push(b.name, {
+        push({
           kind: "local",
           id: `l:${repo.id}:${b.name}`,
           branch: b.name,
@@ -6258,7 +6319,7 @@ var BranchesScreen = class extends Component {
         if (local.has(`${repo.id}:${pr.branch}`)) continue;
         if (q && !`${pr.branch} ${repo.id} ${pr.title} #${pr.number}`.toLowerCase().includes(q))
           continue;
-        push(pr.branch || "\u2014", {
+        push({
           kind: "pr",
           id: `p:${pr.github}#${pr.number}`,
           branch: pr.branch || "\u2014",
@@ -6281,7 +6342,9 @@ var BranchesScreen = class extends Component {
     const status = this.statusFilter();
     return [...byBranch.entries()].map(([name, rows]) => ({
       name,
-      rows: rows.slice().sort((a, b) => Number(a.kind === "pr") - Number(b.kind === "pr") || rank(a) - rank(b)),
+      rows: rows.slice().sort(
+        (a, b) => Number(a.branch !== name) - Number(b.branch !== name) || Number(a.kind === "pr") - Number(b.kind === "pr") || rank(a) - rank(b)
+      ),
       // combined last-update time for the branch (sum across its rows)
       updateSum: rows.reduce((s, r) => s + (Date.parse(r.date) || 0), 0)
     })).filter((g) => this._matchesStatus(g, status)).sort((a, b) => (a.updateSum - b.updateSum) * dir);
@@ -6304,10 +6367,10 @@ var BranchesScreen = class extends Component {
   }
   // ── RecordList wiring ──
   rows = () => this.groups().flatMap((g) => g.rows);
-  groupByBranch = (r) => r.branch;
+  groupByBranch = (r) => branchGroup(r.branch);
   rowClassFn = (r) => ({
     active: r.kind === "local" && r.active,
-    "row-sel": this.selected().has(r.branch)
+    "row-sel": this.selected().has(branchGroup(r.branch))
   });
   sortApi = {
     key: () => this.sortKey(),
@@ -6708,21 +6771,19 @@ var TasksPlugin = class extends Plugin {
   // ids already requested (answered, in flight or failed)
   _queue = [];
   _timer;
+  _hydrated = Promise.resolve();
   setup() {
-    const cached = this._loadCache();
-    if (Object.keys(cached).length) {
-      this.tasks.set(cached);
-      for (const id of Object.keys(cached)) this._asked.add(id);
-    }
+    this._hydrated = this._hydrate();
     onWillDestroy(() => clearTimeout(this._timer));
   }
-  _loadCache() {
-    try {
-      const parsed = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null");
-      return parsed && typeof parsed === "object" ? parsed : {};
-    } catch {
-      return {};
-    }
+  // paint from last session's cache; a cached id counts as already asked, so want()
+  // leaves it alone until an explicit Refresh re-validates it. A stage that landed
+  // in the meantime is fresher than the cached one.
+  async _hydrate() {
+    const cached = await cacheGet(CACHE_KEY);
+    if (!cached || typeof cached !== "object") return;
+    this.tasks.set({ ...cached, ...this.tasks() });
+    for (const id of Object.keys(cached)) this._asked.add(id);
   }
   get enabled() {
     return this.config.config.odoo_tasks;
@@ -6765,10 +6826,13 @@ var TasksPlugin = class extends Plugin {
     await this._request([]);
     return this.error();
   }
+  // the batch skips what the cache turned out to hold
   async _flush() {
+    await this._hydrated;
     this._timer = void 0;
-    const ids = this._queue.splice(0);
-    await this._request(ids);
+    const have = this.tasks();
+    const ids = this._queue.splice(0).filter((id) => !(id in have));
+    if (ids.length) await this._request(ids);
   }
   // whether Odoo answered; an id it has no row for (unreadable, deleted) still counts as asked
   async _request(ids) {
@@ -6784,7 +6848,7 @@ var TasksPlugin = class extends Plugin {
       if (res.tasks && Object.keys(res.tasks).length) {
         const merged = { ...this.tasks(), ...res.tasks };
         this.tasks.set(merged);
-        localStorage.setItem(CACHE_KEY, JSON.stringify(merged));
+        cachePut(CACHE_KEY, merged);
       }
       return res.ok;
     } catch (e) {
@@ -8104,10 +8168,10 @@ var DatabasePlugin = class extends Plugin {
   // enough to need a *timed* row — tens/hundreds of MB, replayed through psql — so
   // it logs begin/finish rather than a single line, and the row keeps its animated
   // "..." for as long as the restore really runs.
-  async _restore(target, what, run) {
+  async _restore(target, what, run2) {
     const eid = this.eventLog.begin(`restoring ${what} into ${target}`);
     try {
-      await run();
+      await run2();
       await this.load(true);
       this.eventLog.finish(eid, "done");
       return null;
@@ -8783,25 +8847,25 @@ var TestsPlugin = class extends Plugin {
   // Resume-after (bringing back a server the run interrupted) is owned by the
   // backend; this just drives the console + event log. Announce/finalize once per
   // run id per slot.
-  _onRun(slotId, run) {
-    if (!run) return;
+  _onRun(slotId, run2) {
+    if (!run2) return;
     const s = this.slot(slotId);
-    if (run.state === "running") {
+    if (run2.state === "running") {
       s.pending.set(false);
-      if (s.announced !== run.id) {
-        s.announced = run.id;
-        this.eventLog.add(`running tests (tags: ${run.spec?.tags ?? s.tags})`);
+      if (s.announced !== run2.id) {
+        s.announced = run2.id;
+        this.eventLog.add(`running tests (tags: ${run2.spec?.tags ?? s.tags})`);
         s.capturing = true;
       }
       s.status.set("running\u2026");
-    } else if (s.finishedRun !== run.id) {
-      s.finishedRun = run.id;
-      if (s.announced !== run.id) return;
-      const stopped = run.returncode === null;
+    } else if (s.finishedRun !== run2.id) {
+      s.finishedRun = run2.id;
+      if (s.announced !== run2.id) return;
+      const stopped = run2.returncode === null;
       s.status.set(
-        stopped ? "stopped" : run.returncode ? `failed \u2014 exit ${run.returncode}` : s.result === "fail" ? "failed" : "passed"
+        stopped ? "stopped" : run2.returncode ? `failed \u2014 exit ${run2.returncode}` : s.result === "fail" ? "failed" : "passed"
       );
-      const byExit = stopped ? "" : run.returncode ? "fail" : "success";
+      const byExit = stopped ? "" : run2.returncode ? "fail" : "success";
       this._finishRun(slotId, s.result || byExit);
     }
   }
@@ -9314,16 +9378,39 @@ var MemoryScreen = class extends Component {
 };
 
 // static/src/core/menus.ts
+function placeMenu(el, rect, alignRight = false) {
+  const w = el.offsetWidth;
+  const h = el.offsetHeight;
+  let top = rect.bottom + 4;
+  if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
+  el.style.top = `${top}px`;
+  const left = alignRight ? rect.right - w : rect.left;
+  el.style.left = `${Math.max(12, Math.min(left, window.innerWidth - w - 12))}px`;
+}
+function closeOnOtherMenu(menu) {
+  appBus.addEventListener("menu-open", (e) => {
+    if (e.detail !== menu) menu.close();
+  });
+}
+function announceOpen(menu) {
+  appBus.dispatchEvent(new CustomEvent("menu-open", { detail: menu }));
+}
 var ActionMenu = class extends Component {
   static template = xml`
     <div class="dash-menu action-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}">
-      <button t-foreach="this.actions()" t-as="a" t-key="a_index" class="dash-menu-item"
-              t-att-class="{danger: a.danger}" t-att-disabled="a.disabled" t-att-title="a.title || ''"
-              t-on-click="() => this.select(a)" t-out="a.label"/>
+      <t t-foreach="this.actions()" t-as="a" t-key="a_index">
+        <a t-if="a.href" class="dash-menu-item" t-att-href="a.href" target="_blank" rel="noopener"
+           t-att-title="a.title || ''" t-on-click="() => this.open.set(false)" t-out="a.label"/>
+        <button t-else="" class="dash-menu-item"
+                t-att-class="{danger: a.danger}" t-att-disabled="a.disabled" t-att-title="a.title || ''"
+                t-on-click="() => this.select(a)" t-out="a.label"/>
+      </t>
     </div>`;
   open = signal(false);
   actions = signal([]);
   _el = null;
+  _anchor = null;
+  // the opener's rect, placed against once rendered
   setup() {
     onMounted(() => {
       this._el = document.querySelector(".action-menu");
@@ -9331,23 +9418,26 @@ var ActionMenu = class extends Component {
         "action-menu",
         (e) => this.openMenu(e.detail)
       );
-      document.addEventListener("click", () => this.open.set(false));
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
-        if (e.key === "Escape") this.open.set(false);
+        if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
-  async openMenu({ rect, actions }) {
+  close() {
+    this.open.set(false);
+  }
+  openMenu({ rect, actions }) {
+    announceOpen(this);
+    this._anchor = rect;
     this.actions.set(actions);
     this.open.set(true);
-    await Promise.resolve();
-    const el = this._el;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.right - w, window.innerWidth - w - 12))}px`;
+  }
+  // right-aligned to the kebab
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor, true);
   }
   select(a) {
     if (a.disabled) return;
@@ -9357,7 +9447,7 @@ var ActionMenu = class extends Component {
 };
 var CiMenu = class extends Component {
   static template = xml`
-    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}"
+    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}"
          t-on-mouseenter="() => this.cancelClose()" t-on-mouseleave="() => this.scheduleClose()">
       <a t-foreach="this.checks()" t-as="c" t-key="c_index" class="ci-menu-item" t-att-class="c.state || 'unknown'"
          t-att-href="c.url || undefined" t-att-target="c.url ? '_blank' : undefined">
@@ -9369,6 +9459,8 @@ var CiMenu = class extends Component {
   open = signal(false);
   checks = signal([]);
   _el = null;
+  _anchor = null;
+  // the opener's rect, placed against once rendered
   _closeTimer = null;
   setup() {
     onMounted(() => {
@@ -9378,10 +9470,13 @@ var CiMenu = class extends Component {
         (e) => this.openMenu(e.detail)
       );
       appBus.addEventListener("ci-menu-hide", () => this.scheduleClose());
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
   cancelClose() {
     if (this._closeTimer) {
@@ -9397,18 +9492,16 @@ var CiMenu = class extends Component {
     this.cancelClose();
     this.open.set(false);
   }
-  async openMenu({ rect, checks }) {
+  openMenu({ rect, checks }) {
     this.cancelClose();
+    announceOpen(this);
+    this._anchor = rect;
     this.checks.set(checks);
     this.open.set(true);
-    await Promise.resolve();
-    const el = this._el;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - w - 12))}px`;
+    this.place();
+  }
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor);
   }
   stateLabel(state) {
     const labels = { success: "ok", failure: "ko", pending: "running" };
@@ -9429,6 +9522,8 @@ var MbMenu = class extends Component {
   open = signal(false);
   rows = signal([]);
   _el = null;
+  _anchor = null;
+  // the opener's rect, placed against once rendered
   _closeTimer = null;
   setup() {
     onMounted(() => {
@@ -9441,7 +9536,9 @@ var MbMenu = class extends Component {
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
+      closeOnOtherMenu(this);
     });
+    onPatched(() => this.place());
   }
   cancelClose() {
     if (this._closeTimer) {
@@ -9457,18 +9554,16 @@ var MbMenu = class extends Component {
     this.cancelClose();
     this.open.set(false);
   }
-  async openMenu({ rect, rows }) {
+  openMenu({ rect, rows }) {
     this.cancelClose();
+    announceOpen(this);
+    this._anchor = rect;
     this.rows.set(rows);
     this.open.set(true);
-    await Promise.resolve();
-    const el = this._el;
-    const w = el.offsetWidth;
-    const h = el.offsetHeight;
-    let top = rect.bottom + 4;
-    if (top + h > window.innerHeight - 12) top = Math.max(12, rect.top - h - 4);
-    el.style.top = `${top}px`;
-    el.style.left = `${Math.max(12, Math.min(rect.left, window.innerWidth - w - 12))}px`;
+    this.place();
+  }
+  place() {
+    if (this._anchor && this._el && this.open()) placeMenu(this._el, this._anchor);
   }
   // "blocked · Review, CI" — the state word, plus the unmet requirements when present
   label(r) {
@@ -9886,13 +9981,14 @@ var ClaudePlugin = class extends Plugin {
 
 // static/src/reviews_screen/reviews_plugin.ts
 var REVIEW_STATUS_PARALLEL = 4;
+var PR_INFO_CACHE_KEY = "oo-reviews-pr-info";
+var REVIEW_STATUS_CACHE_KEY = "oo-reviews-status";
 var ReviewsPlugin = class extends Plugin {
   static sequence = 4;
   prInfo = signal({});
   // "github#number" -> PullRequest dict
   reviewStatus = signal({});
   // "github#number" -> ReviewStatus
-  loading = signal(false);
   error = signal("");
   at = signal(0);
   // last successful prInfo fetch (drives the screen's "updated…" stamp)
@@ -9903,18 +9999,46 @@ var ReviewsPlugin = class extends Plugin {
   // drops the reply of a superseded loadRequested
   _pending = /* @__PURE__ */ new Set();
   // in-flight keys, so overlapping effects don't double-fetch
-  // full PR info (title/url/state/ci/...) for tracked pairs not already held.
+  _asked = /* @__PURE__ */ new Set();
+  // keys asked this session (review status ones "rs:"-prefixed)
+  _hydrated = Promise.resolve();
+  setup() {
+    this._hydrated = this._hydrate();
+  }
+  async _hydrate() {
+    const [info, statuses] = await Promise.all([
+      cacheGet(PR_INFO_CACHE_KEY),
+      cacheGet(REVIEW_STATUS_CACHE_KEY)
+    ]);
+    if (info) this.prInfo.set({ ...info, ...this.prInfo() });
+    if (statuses) this.reviewStatus.set({ ...statuses, ...this.reviewStatus() });
+  }
+  _setPrInfo(byKey) {
+    this.prInfo.set({ ...this.prInfo(), ...byKey });
+    cachePut(PR_INFO_CACHE_KEY, this.prInfo());
+  }
+  // whether a key is worth asking: unknown, or known from the cache only (unless
+  // that cached answer is final)
+  _stale(key, known, final = false) {
+    return !known || !this._asked.has(key) && !final;
+  }
+  // full PR info (title/url/state/ci/...) for tracked pairs not already asked.
   // force=true re-asks everything and bypasses the server cache (manual refresh).
   async loadPrInfo(pairs, force = false) {
+    await this._hydrated;
     const have = this.prInfo();
     const todo = (pairs || []).filter((p) => {
       const k = `${p.github}#${p.number}`;
-      return (force || !(k in have)) && !this._pending.has(k);
+      const closed = ["closed", "merged"].includes(have[k]?.state || "");
+      const stale = force || this._stale(k, k in have, closed);
+      return stale && !this._pending.has(k);
     });
     if (!todo.length) return;
     const keys = todo.map((p) => `${p.github}#${p.number}`);
-    keys.forEach((k) => this._pending.add(k));
-    this.loading.set(true);
+    keys.forEach((k) => {
+      this._pending.add(k);
+      this._asked.add(k);
+    });
     this.error.set("");
     try {
       const res = await postJSON("/api/prs/info", {
@@ -9922,15 +10046,14 @@ var ReviewsPlugin = class extends Plugin {
         refresh: force
       });
       const byKey = Object.fromEntries(
-        (res.prs || []).map((pr) => [`${pr.github}#${pr.number}`, pr])
+        (res.prs || []).map((pr) => [`${pr.github}#${pr.number}`, pr]).filter(([k]) => keys.includes(k))
       );
-      if (Object.keys(byKey).length) this.prInfo.set({ ...have, ...byKey });
+      if (Object.keys(byKey).length) this._setPrInfo(byKey);
       this.at.set(Date.now());
     } catch (e) {
       this.error.set(errorMessage(e));
     } finally {
       keys.forEach((k) => this._pending.delete(k));
-      this.loading.set(false);
     }
   }
   // the PRs matching `query` (the review-request search); errors land in requestedError
@@ -9951,16 +10074,20 @@ var ReviewsPlugin = class extends Plugin {
       this.requestedError.set(errorMessage(e));
     }
   }
-  // "have I reviewed this" for tracked pairs not already held.
+  // "have I reviewed this" for tracked pairs not already asked.
   async loadReviewStatus(pairs, force = false) {
+    await this._hydrated;
     const have = this.reviewStatus();
     const todo = (pairs || []).filter((p) => {
       const k = `${p.github}#${p.number}`;
-      return (force || !(k in have)) && !this._pending.has(`rs:${k}`);
+      return (force || this._stale(`rs:${k}`, k in have)) && !this._pending.has(`rs:${k}`);
     });
     if (!todo.length) return;
     const keys = todo.map((p) => `${p.github}#${p.number}`);
-    keys.forEach((k) => this._pending.add(`rs:${k}`));
+    keys.forEach((k) => {
+      this._pending.add(`rs:${k}`);
+      this._asked.add(`rs:${k}`);
+    });
     try {
       const queue = [...todo];
       const worker = async () => {
@@ -9973,6 +10100,7 @@ var ReviewsPlugin = class extends Plugin {
             const statuses = res.statuses || {};
             if (Object.keys(statuses).length) {
               this.reviewStatus.set({ ...this.reviewStatus(), ...statuses });
+              cachePut(REVIEW_STATUS_CACHE_KEY, this.reviewStatus());
             }
           } catch {
           }
@@ -10006,11 +10134,27 @@ var ReviewsPlugin = class extends Plugin {
       const prs = res.prs || [];
       if (prs.length) {
         const byKey = Object.fromEntries(prs.map((pr) => [`${pr.github}#${pr.number}`, pr]));
-        this.prInfo.set({ ...this.prInfo(), ...byKey });
+        Object.keys(byKey).forEach((k) => this._asked.add(k));
+        this._setPrInfo(byKey);
       }
       return prs;
     } catch {
       return [];
+    }
+  }
+  // the PR this one's forward-port chain starts from in its own repo (itself
+  // unless it's a forward port; null when mergebot can't tell), and the PRs
+  // mergebot batches with that source (the other repos' PRs on its forward-port
+  // matrix row) — related PRs whatever their branch is named. Never throws.
+  async findLinked(pair) {
+    try {
+      const res = await postJSON(
+        "/api/mergebot/linked",
+        pair
+      );
+      return { source: res.source || null, linked: res.prs || [] };
+    } catch {
+      return { source: null, linked: [] };
     }
   }
   // add/remove a {github, number} pair from config.reviews. `track` is a no-op
@@ -11695,6 +11839,12 @@ async function deleteWorkspaceDialog(ws, {
 function isMerged(row, mbState) {
   return row.state === "merged" || mbState === "merged";
 }
+function matrixMerged(pull) {
+  return /^merged\b/i.test(pull.status || "");
+}
+function forwardPortPulls(fp, github) {
+  return (fp.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github);
+}
 var RequestedPrCell = class extends Component {
   static components = { TaskButton };
   props = useProps({ pr: t.any(), screen: t.any() });
@@ -11732,34 +11882,62 @@ var TrackCell = class extends Component {
       <button t-else="" class="pbtn" t-on-click="() => this.props.screen.trackRequested(this.props.pr)">Track</button>
     </span>`;
 };
-var PrCell2 = class extends Component {
+var IdCell = class extends Component {
+  props = useProps({
+    row: t.any(),
+    screen: t.any()
+  });
+  static template = xml`
+    <a t-if="!this.props.row.previous" class="pr-link" target="_blank" t-att-href="this.props.row.url"
+       t-out="this.props.row.github + '#' + this.props.row.number"/>`;
+};
+var TitleCell = class extends Component {
   // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
   props = useProps({
     row: t.any(),
     screen: t.any()
   });
-  code = usePlugin(CodePlugin);
   static template = xml`
-    <span class="rev-pr">
+    <button t-if="this.row.previous" type="button" class="rev-previous"
+            t-on-click.stop="() => this.props.screen.showPrevious(this.row.branch)"
+            t-out="this.previousLabel"/>
+    <span t-else="" class="rev-pr">
       <t t-if="this.row.loaded">
-        <a class="pr-link" target="_blank" t-att-href="this.row.url" t-out="'#' + this.row.number"/>
         <span class="rev-pr-title" t-out="this.row.title"/>
-        <span class="pr-state" t-att-class="this.state" t-out="this.state"/>
+        <span t-if="this.row.draft and this.row.state === 'open'" class="pr-state draft">draft</span>
         <span t-if="this.props.screen.isRequested(this.row)" class="pr-state open" title="GitHub lists this PR in your review requests">requested</span>
       </t>
-      <span t-else="" class="dim" t-out="'#' + this.row.number + '…'"/>
+      <span t-else="" class="dim">…</span>
     </span>`;
   get row() {
     return this.props.row;
   }
-  get state() {
-    if (isMerged(this.row, this.code.mergebot()[`${this.row.github}#${this.row.number}`] || ""))
-      return "merged";
-    return this.row.draft && this.row.state === "open" ? "draft" : this.row.state;
+  get previousLabel() {
+    const n = this.row.previous;
+    return `Show ${n} previous pull request${n === 1 ? "" : "s"}`;
+  }
+};
+var BranchCell = class extends Component {
+  props = useProps({
+    row: t.any(),
+    screen: t.any()
+  });
+  copyIcon = m(ICONS.copy);
+  static template = xml`
+    <span t-if="this.props.row.head" class="rev-branch">
+      <a class="rev-branch-name" target="_blank" t-att-href="this.props.row.headUrl"
+         t-att-title="'open ' + this.props.row.head + ' on GitHub'" t-out="this.props.row.head"/>
+      <button type="button" class="rev-copy" title="copy the branch name"
+              t-on-click.stop="() => this.copy()"><t t-out="this.copyIcon"/></button>
+    </span>
+    <span t-elif="!this.props.row.previous" class="brg-dash">—</span>`;
+  copy() {
+    navigator.clipboard?.writeText(this.props.row.head);
   }
 };
 var STATUS_META = {
   merged: { label: "Merged", cls: "merged" },
+  staged: { label: "Staged", cls: "ready" },
   rplus: { label: "R+'d", cls: "ready" },
   commented: { label: "Commented", cls: "progress" },
   reviewed: { label: "Reviewed", cls: "progress" },
@@ -11767,18 +11945,11 @@ var STATUS_META = {
 };
 function statusKey(row, mbState, mbDetail) {
   if (isMerged(row, mbState)) return "merged";
+  if (mbState === "staged" || mbState === "staging") return "staged";
   if (mbIsRPlus(mbState, mbDetail)) return "rplus";
   if (row.reviewStatus === "reviewed") return "reviewed";
   if (row.reviewStatus === "commented") return "commented";
   return "to_review";
-}
-var PRECEDENCE = ["to_review", "commented", "reviewed", "rplus", "merged"];
-function worstStatusKey(keys) {
-  let worst = "merged";
-  for (const k of keys) {
-    if (PRECEDENCE.indexOf(k) < PRECEDENCE.indexOf(worst)) worst = k;
-  }
-  return worst;
 }
 function taskFullyMerged(rows, code) {
   return rows.every((row) => {
@@ -11788,10 +11959,24 @@ function taskFullyMerged(rows, code) {
     return (code.mbForwardPorts()[key] || []).every((fp) => {
       const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
       if (!pulls.length) return false;
-      return pulls.every((p) => code.mergebot()[`${p.github}#${p.number}`] === "merged");
+      return pulls.every(
+        (p) => matrixMerged(p) || code.mergebot()[`${p.github}#${p.number}`] === "merged"
+      );
     });
   });
 }
+var CiCell = class extends Component {
+  // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
+  props = useProps({
+    row: t.any(),
+    screen: t.any()
+  });
+  static template = xml`
+    <t t-set="ci" t-value="this.props.screen.rowCi(this.props.row)"/>
+    <button t-if="ci" class="dash-ci rev-ci" t-att-class="ci.cls"
+            t-on-click.stop="(ev) => this.props.screen.openCiMenu(ev, ci.checks)"><span class="dash-ci-dot"/><t t-out="ci.label"/></button>
+    <span t-elif="!this.props.row.previous" class="brg-dash">—</span>`;
+};
 var StatusCell = class extends Component {
   // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
   props = useProps({
@@ -11801,7 +11986,7 @@ var StatusCell = class extends Component {
   code = usePlugin(CodePlugin);
   static template = xml`
     <span t-if="this.row.loaded" class="dash-pr-state" t-att-class="this.meta.cls" t-out="this.meta.label"/>
-    <span t-else="" class="brg-dash">—</span>`;
+    <span t-elif="!this.row.previous" class="brg-dash">—</span>`;
   get row() {
     return this.props.row;
   }
@@ -11816,51 +12001,6 @@ var StatusCell = class extends Component {
   }
   get meta() {
     return STATUS_META[statusKey(this.row, this.mbState, this.mbDetail)];
-  }
-};
-var ForwardPortsCell = class extends Component {
-  // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
-  props = useProps({
-    row: t.any(),
-    screen: t.any()
-  });
-  code = usePlugin(CodePlugin);
-  reviews = usePlugin(ReviewsPlugin);
-  static template = xml`
-    <span class="rev-fwports">
-      <t t-foreach="this.rows" t-as="fp" t-key="fp.branch">
-        <button t-if="this.hasPull(fp)" type="button" class="dash-pr-state" t-att-class="this.cls(fp)"
-                t-att-title="this.title(fp)"
-                t-on-click.stop="(ev) => this.props.screen.openForwardPortMenu(ev, this.props.row, fp)"
-                t-out="fp.branch"/>
-        <span t-else="" class="dash-pr-state other" t-att-title="fp.branch + ': not opened yet'" t-out="fp.branch"/>
-      </t>
-      <span t-if="!this.rows.length" class="brg-dash">—</span>
-    </span>`;
-  get rows() {
-    const row = this.props.row;
-    const key = `${row.github}#${row.number}`;
-    if (!isMerged(row, this.code.mergebot()[key] || "")) return [];
-    return this.code.mbForwardPorts()[key] || [];
-  }
-  _pulls(fp) {
-    return (fp.cells || []).flatMap((c) => c.pulls || []);
-  }
-  hasPull(fp) {
-    return this._pulls(fp).length > 0;
-  }
-  _pullStatusKey(pull) {
-    const key = `${pull.github}#${pull.number}`;
-    const mbState = this.code.mergebot()[key] || "";
-    const mbDetail = this.code.mbDetails()[key] || "";
-    const reviewStatus = this.reviews.reviewStatus()[key];
-    return statusKey({ reviewStatus }, mbState, mbDetail);
-  }
-  cls(fp) {
-    return STATUS_META[worstStatusKey(this._pulls(fp).map((p) => this._pullStatusKey(p)))].cls;
-  }
-  title(fp) {
-    return this._pulls(fp).map((p) => `${p.github}#${p.number}: ${STATUS_META[this._pullStatusKey(p)].label}`).join("\n");
   }
 };
 
@@ -11905,6 +12045,7 @@ var ReviewsScreen = class extends Component {
             <option value="commented">Commented</option>
             <option value="reviewed">Reviewed</option>
             <option value="rplus">R+'d</option>
+            <option value="staged">Staged</option>
             <option value="merged">Merged</option>
           </select>
           <label class="rev-chk" title="show the PRs opened from outside the organization">
@@ -11913,8 +12054,12 @@ var ReviewsScreen = class extends Component {
         </t>
         <t t-set-slot="top-right">
           <span class="meta" t-out="this.stamp"/>
-          <button class="pbtn danger" t-att-disabled="!this.mergedTaskCount" t-on-click="() => this.untrackAllMerged()">Untrack all merged (<t t-out="this.mergedTaskCount"/>)</button>
-          <button class="pbtn" t-on-click="() => this.refresh()"><t t-out="this.refreshIcon"/>Refresh</button>
+          <button t-if="this.mergedTaskCount" class="pbtn danger" t-on-click="() => this.untrackAllMerged()">Untrack all merged (<t t-out="this.mergedTaskCount"/>)</button>
+          <button class="pbtn rev-refresh" t-att-disabled="this.loads() > 0" t-on-click="() => this.refresh()">
+            <span t-if="this.loads() > 0" class="rev-refresh-spin"/>
+            <t t-else="" t-out="this.refreshIcon"/>
+            Refresh
+          </button>
         </t>
       </Panel>
       <div t-if="this.config.config.review_requests" class="rq-bar">
@@ -11936,28 +12081,28 @@ var ReviewsScreen = class extends Component {
         <div t-if="this.reviews.error()" class="dim br-empty" t-out="'Failed to load: ' + this.reviews.error()"/>
         <div t-elif="!this.groupsView().length" class="dim br-empty">No PRs tracked yet — paste one above.</div>
         <div t-else="" class="br-card">
-          <div class="brg-table rev-table">
-            <RecordList recordset="this.rs" groupBy="this.groupByBranch"
+          <div class="brg-table rev-table rev-queue">
+            <RecordList recordset="this.rs" groupBy="this.groupByBranch" rowClass="this.rowClass"
                         collapsible="true" stateKey="'goo-review-queue-collapsed'">
               <t t-set-slot="group-header" t-slot-scope="scope">
+                <t t-set="task" t-value="this.taskOf(scope.g.key)"/>
                 <span class="rl-group-label" t-out="scope.g.key"/>
-                <span t-if="scope.g.rows.length > 1" class="dash-pr-state" t-att-class="this.rollup(scope.g.rows).cls" t-out="this.rollup(scope.g.rows).label"/>
-                <span t-if="scope.g.rows.some((r) => r.external)" class="rev-external"
+                <span t-if="task.some((r) => r.external)" class="rev-external"
                       title="opened by someone outside the organization"><t t-out="this.contributorIcon"/></span>
-                <TaskButton texts="this.taskTexts(scope.g.rows)"/>
-                <span class="rl-group-count" t-out="'(' + scope.g.rows.length + ')'"/>
-                <button class="rev-important" t-att-class="{on: this.isImportant(scope.g.rows)}"
-                        t-att-title="this.isImportant(scope.g.rows) ? 'unflag as important' : 'flag as important'"
-                        t-on-click.stop="(ev) => this.toggleImportant(scope.g.rows)"><t t-out="this.warningIcon"/></button>
+                <TaskButton texts="this.taskTexts(task)"/>
+                <span class="rl-group-count" t-out="'(' + this.taskPrCount(task) + ')'"/>
+                <button class="rev-important" t-att-class="{on: this.isImportant(task)}"
+                        t-att-title="this.isImportant(task) ? 'unflag as important' : 'flag as important'"
+                        t-on-click.stop="(ev) => this.toggleImportant(task)"><t t-out="this.warningIcon"/></button>
                 <button class="rev-review" t-att-class="this.reviewStateFor(scope.g.key)"
                         t-att-title="this.reviewTitleFor(scope.g.key)"
-                        t-on-click.stop="(ev) => this.onReviewIconClick(scope.g.rows)">
+                        t-on-click.stop="(ev) => this.onReviewIconClick(task)">
                   <t t-out="this.claudeIcon"/>
                   <span t-if="this.reviewScoreFor(scope.g.key) !== null" class="rev-score"
                         t-att-class="this.scoreClass(this.reviewScoreFor(scope.g.key))"
                         t-out="this.reviewScoreFor(scope.g.key)"/>
                 </button>
-                <button class="dash-kebab" title="task actions" t-on-click.stop="(ev) => this.openGroupMenu(ev, scope.g.rows)"><t t-out="this.kebabIcon"/></button>
+                <button class="dash-kebab" title="task actions" t-on-click.stop="(ev) => this.openGroupMenu(ev, task)"><t t-out="this.kebabIcon"/></button>
               </t>
             </RecordList>
           </div>
@@ -11986,6 +12131,9 @@ var ReviewsScreen = class extends Component {
   showExternal = signal(true);
   // false hides the PRs opened from outside the organization
   requestQuery = signal(readRequestQuery());
+  loads = signal(0);
+  // the screen's data loads in flight (spins + disables Refresh)
+  _inFlight = 0;
   // the requested PRs the External checkbox lets through
   visibleRequested = computed(
     () => this.reviews.requested().filter((p) => this.showExternal() || !p.external)
@@ -12007,9 +12155,15 @@ var ReviewsScreen = class extends Component {
         id: t2.id,
         github: t2.github,
         number: t2.number,
-        // groups alone (by its own id) until its branch is known, so loading
-        // rows never transiently pile into one shared group
-        branch: info?.branch || t2.id,
+        // the task key: the head branch, a forward-port's being its source
+        // branch's (branchGroup). Groups alone (by its own id) until the branch
+        // is known, so loading rows never transiently pile into one shared group
+        branch: info?.branch ? branchGroup(info.branch) : t2.id,
+        version: info?.base || "",
+        head: info?.branch || "",
+        headUrl: this._branchUrl(info),
+        forwardPort: false,
+        previous: 0,
         title: info?.title || "",
         url: info?.url || `https://github.com/${t2.github}/pull/${t2.number}`,
         state: info?.state || "",
@@ -12035,50 +12189,202 @@ var ReviewsScreen = class extends Component {
     const showExternal = this.showExternal();
     return [...byBranch.entries()].map(([key, rows]) => ({ key, rows })).filter((g) => !status || g.rows.some((r) => this._statusKey(r) === status)).filter((g) => showExternal || !g.rows.some((r) => r.external));
   });
-  rows = () => this.groupsView().flatMap((g) => g.rows);
+  rows = () => this.groupsView().flatMap((g) => this.taskRows(g.rows));
   groupByBranch = (row) => row.branch;
-  // every forward-port pull across every merged tracked row — their own
-  // mergebot/review status needs its own fetch, since the tracked row's own
-  // fetch only covers the row's own PR, not what its forward-port matrix names.
+  // a task's rows as listed: its tracked PRs, then — once one is merged — a row
+  // per forward port fw-bot opened in that PR's own repo, ordered by version (the
+  // matrix's branch order) then repo.
+  // The merged rows of the versions before the latest one with a PR are folded
+  // behind a "Show N previous pull requests" row (see expandedTasks) — their info
+  // is only fetched once shown.
+  taskRows(tracked) {
+    const prInfo = this.reviews.prInfo();
+    const reviewStatus = this.reviews.reviewStatus();
+    const listed = tracked.map((row) => ({
+      row,
+      order: row.head && row.head !== row.branch ? 0.5 : 0
+    }));
+    const byId = new Map(listed.map((l) => [l.row.id, l]));
+    for (const row of tracked) {
+      const key = `${row.github}#${row.number}`;
+      if (!isMerged(row, this.code.mergebot()[key] || "")) continue;
+      (this.code.mbForwardPorts()[key] || []).forEach((fp, i) => {
+        const base = { ...row, version: fp.branch, forwardPort: true, important: false };
+        for (const pull of forwardPortPulls(fp, row.github)) {
+          const id = `${pull.github}#${pull.number}`;
+          const known = byId.get(id);
+          if (known) {
+            known.order = Math.max(known.order, i + 1);
+            continue;
+          }
+          const info = prInfo[id];
+          const entry = {
+            order: i + 1,
+            row: {
+              ...base,
+              id,
+              number: pull.number,
+              head: info?.branch || "",
+              headUrl: this._branchUrl(info),
+              title: info?.title || "",
+              url: info?.url || this.code.pullRequestUrl(pull.github, pull.number),
+              state: matrixMerged(pull) ? "merged" : info?.state || "",
+              draft: info?.draft || false,
+              external: !!info?.external,
+              loaded: !!info,
+              reviewStatus: reviewStatus[id],
+              previous: 0
+            }
+          };
+          listed.push(entry);
+          byId.set(id, entry);
+        }
+      });
+    }
+    const repos = (this.config.config.repos || []).map((r) => r.github);
+    const repoOrder = (github) => {
+      const i = repos.indexOf(github);
+      return i < 0 ? repos.length : i;
+    };
+    listed.sort((a, b) => a.order - b.order || repoOrder(a.row.github) - repoOrder(b.row.github));
+    const latest = Math.max(...listed.map((l) => l.order));
+    const isPrevious = (l) => l.order < latest && isMerged(l.row, this.code.mergebot()[l.row.id] || "");
+    const previous = listed.filter(isPrevious).length;
+    const branch = tracked[0].branch;
+    if (!previous || this.expandedTasks().has(branch)) return listed.map((l) => l.row);
+    const toggle = {
+      ...tracked[0],
+      id: `${branch}|previous`,
+      github: "",
+      number: 0,
+      version: "",
+      head: "",
+      headUrl: "",
+      title: "",
+      url: "",
+      state: "",
+      draft: false,
+      external: false,
+      loaded: false,
+      reviewStatus: void 0,
+      important: false,
+      forwardPort: true,
+      previous
+    };
+    return [toggle, ...listed.filter((l) => !isPrevious(l)).map((l) => l.row)];
+  }
+  // every PR a task lists: its tracked PRs and forward ports, folded ones included
+  taskPrCount(tracked) {
+    return this.taskRows(tracked).reduce((n, row) => n + (row.previous || (row.number ? 1 : 0)), 0);
+  }
+  // the tasks whose previous pull requests are shown (taskRows)
+  expandedTasks = signal(/* @__PURE__ */ new Set());
+  showPrevious(branch) {
+    this.expandedTasks.set(new Set(this.expandedTasks()).add(branch));
+  }
+  // a PR's head branch on GitHub, in the repo it lives in ("" until known)
+  _branchUrl(info) {
+    if (!info?.branch || !info.head_repo) return "";
+    return `https://github.com/${info.head_repo}/tree/${encodeURIComponent(info.branch)}`;
+  }
+  // a task's rows targeting one version (e.g. its community + enterprise forward
+  // ports) form a run, drawn as one block: "rev-run" plus where the row sits in it
+  versionRuns = computed(() => {
+    const runs = /* @__PURE__ */ new Map();
+    const rows = this.rows();
+    const same = (a, b) => !!a && !!b.version && a.branch === b.branch && a.version === b.version;
+    rows.forEach((row, i) => {
+      const prev = same(rows[i - 1], row);
+      const next = same(rows[i + 1], row);
+      if (!prev && !next) return;
+      runs.set(
+        `${row.branch}|${row.id}`,
+        ["rev-run", prev ? "" : "rev-run-start", next ? "" : "rev-run-end"].join(" ").trim()
+      );
+    });
+    return runs;
+  });
+  // keyed by task too: a PR can be listed in two tasks (tracked in its own, a
+  // forward port in another), and every task can have an "odoo/odoo@master"
+  // a row's classes: its version run, or "rev-fold" for the previous-PRs toggle
+  rowClass = (row) => row.previous ? "rev-fold" : this.versionRuns().get(`${row.branch}|${row.id}`) || "";
+  // a task's tracked rows (the ones its header acts on), shown or folded
+  taskOf(branch) {
+    return this.groupsView().find((g) => g.key === branch)?.rows || [];
+  }
+  // every forward port listed (folded previous ones excluded) — their info
+  // needs its own fetch, since the tracked row's own fetch only covers the row's
+  // own PR, not what its forward-port matrix names. `merged`: per the matrix.
   forwardPortPairs = computed(() => {
     const seen = /* @__PURE__ */ new Set();
     const pairs = [];
-    for (const row of this.allRows()) {
-      const key = `${row.github}#${row.number}`;
-      if (!isMerged(row, this.code.mergebot()[key] || "")) continue;
-      for (const fp of this.code.mbForwardPorts()[key] || []) {
-        for (const pull of (fp.cells || []).flatMap((c) => c.pulls || [])) {
-          const k = `${pull.github}#${pull.number}`;
-          if (seen.has(k)) continue;
-          seen.add(k);
-          pairs.push({ github: pull.github, number: pull.number });
-        }
-      }
+    for (const row of this.rows()) {
+      if (!row.forwardPort || !row.number || seen.has(row.id)) continue;
+      seen.add(row.id);
+      pairs.push({ github: row.github, number: row.number, merged: row.state === "merged" });
     }
     return pairs;
   });
+  // the PRs whose mergebot state and review status are still worth asking: an
+  // open tracked PR (a merged one is just "Merged"), a forward port the matrix
+  // doesn't already show merged
+  _openTracked(tracked) {
+    const prInfo = this.reviews.prInfo();
+    return tracked.filter((t2) => prInfo[`${t2.github}#${t2.number}`]?.state === "open");
+  }
+  _openForwardPorts() {
+    return this.forwardPortPairs().filter((p) => !p.merged).map(({ github, number }) => ({ github, number }));
+  }
   _cell = (row) => ({ row, screen: this });
   rs = recordset(this.rows, [
-    { name: "repo", label: "Repo", get: (r) => this._repoLabel(r.github) },
-    { name: "pr", label: "PR", component: PrCell2, cellProps: this._cell },
+    {
+      name: "version",
+      label: "Version",
+      get: (r) => r.version || "\u2014"
+    },
+    { name: "id", label: "ID", component: IdCell, cellProps: this._cell },
+    { name: "title", label: "Title", component: TitleCell, cellProps: this._cell },
+    { name: "branch", label: "Branch", component: BranchCell, cellProps: this._cell },
     { name: "status", label: "Status", component: StatusCell, cellProps: this._cell },
-    { name: "fwports", label: "Forward ports", component: ForwardPortsCell, cellProps: this._cell },
+    { name: "ci", label: "CI", component: CiCell, cellProps: this._cell },
     { name: "act", label: "", component: ActionsCell, cellProps: this._cell }
   ]);
+  // counts `load` among the loads in flight until it settles (through a plain
+  // field: reading `loads` here would make the calling effects depend on it)
+  async _watch(load) {
+    this.loads.set(++this._inFlight);
+    try {
+      await load;
+    } finally {
+      this.loads.set(--this._inFlight);
+    }
+  }
+  // the cached data shows at once; these loads revalidate it (ReviewsPlugin,
+  // CodePlugin.loadMergebot) and only ask what's unknown or not yet re-asked
   setup() {
-    this.loadRequested();
+    this._watch(this.loadRequested());
     useEffect(() => {
       const tracked = this.config.config.reviews || [];
       if (!tracked.length) return;
-      this.reviews.loadPrInfo(tracked);
-      this.reviews.loadReviewStatus(tracked);
-      this.code.loadMergebot(tracked);
+      this._watch(
+        Promise.all([
+          this.reviews.loadPrInfo(tracked),
+          this.reviews.loadReviewStatus(this._openTracked(tracked)),
+          this.code.loadMergebot(tracked)
+        ])
+      );
     });
     useEffect(() => {
       const pairs = this.forwardPortPairs();
       if (!pairs.length) return;
-      this.code.loadMergebot(pairs);
-      this.reviews.loadReviewStatus(pairs);
+      const open2 = this._openForwardPorts();
+      this._watch(
+        Promise.all([
+          this.reviews.loadPrInfo(pairs),
+          this.code.loadMergebot(open2),
+          this.reviews.loadReviewStatus(open2)
+        ])
+      );
     });
     useEffect(() => {
       for (const g of this.groupsView()) {
@@ -12095,9 +12401,18 @@ var ReviewsScreen = class extends Component {
     const repo = (this.config.config.repos || []).find((r) => r.github === github);
     return repo ? repo.id : github;
   }
-  // worst-of across a group's rows, in STATUS_META's precedence order
-  rollup(rows) {
-    return STATUS_META[worstStatusKey(rows.map((r) => this._statusKey(r)))];
+  // a row's PR's CI checks, as a pill: red if any check failed, else amber if
+  // any is running, else green; null until that PR's checks are known
+  rowCi(row) {
+    const checks = row.number && this.reviews.prInfo()[row.id]?.ci?.checks || [];
+    if (!checks.length) return null;
+    const states = checks.map((c) => c.state);
+    const [cls, label] = states.includes("failure") ? ["fail", "Failed"] : states.includes("pending") ? ["run", "Running"] : ["pass", "Passed"];
+    return { cls, label, checks };
+  }
+  openCiMenu(ev, checks) {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    appBus.dispatchEvent(new CustomEvent("ci-menu", { detail: { rect, checks } }));
   }
   // a task (group of rows) is "important" if any of its PRs is flagged
   isImportant(rows) {
@@ -12111,11 +12426,11 @@ var ReviewsScreen = class extends Component {
   }
   // the tracked PRs the filters (status, External) let through
   get count() {
-    const n = this.rows().length;
+    const n = this.groupsView().reduce((sum, g) => sum + g.rows.length, 0);
     return `${n} PR${n === 1 ? "" : "s"}`;
   }
   get stamp() {
-    if (this.reviews.loading()) return "refreshing\u2026";
+    if (this.loads()) return "refreshing\u2026";
     return this.reviews.at() ? `updated ${timeAgo(new Date(this.reviews.at()).toISOString())}` : "";
   }
   get requestedCount() {
@@ -12187,14 +12502,20 @@ var ReviewsScreen = class extends Component {
     this.addPrText.set("");
     await this.trackRef(ref);
   }
-  async trackRef(ref) {
+  // tracks the PR a forward-port chain starts from, not the forward port itself:
+  // the task's other versions are listed as its forward-port rows
+  async trackRef(pasted) {
+    const { source, linked } = await this.reviews.findLinked(pasted);
+    const ref = source || pasted;
+    const isSource = ref.github === pasted.github && ref.number === pasted.number;
     const added = this.reviews.track(this.config, ref.github, ref.number);
+    const via = isSource ? "" : `forward port of ${ref.github}#${ref.number}, `;
     if (!added) {
-      this.addPrNote.set("already tracked");
+      this.addPrNote.set(`${via}already tracked`);
       return;
     }
-    this.addPrNote.set("");
-    const { branch, siblings } = await this.discoverSiblings(ref);
+    this.addPrNote.set(isSource ? "" : `tracked its source, ${ref.github}#${ref.number}`);
+    const { branch, siblings } = await this.discoverSiblings(ref, linked);
     if (branch && this.config.config.auto_workspace_on_review) {
       const targets = [ref, ...siblings].map((p) => ({ repo: this._repoFor(p.github), pull: p })).filter((t2) => !!(t2.repo && t2.repo.path));
       if (targets.length) {
@@ -12205,40 +12526,45 @@ var ReviewsScreen = class extends Component {
       }
     }
   }
-  // once a PR is tracked, look for a sibling PR on the same branch in every
-  // OTHER configured repo (the cross-repo task convention) and track those too
-  // — so adding one PR of a multi-repo task picks up the rest automatically.
-  // Returns the resolved branch (null if it couldn't be resolved at all) and
-  // the newly-tracked siblings, so addPr can also drive auto-workspace-creation.
-  async discoverSiblings(ref) {
+  // once a PR is tracked, track its related PRs in every OTHER configured repo
+  // too — so adding one PR of a multi-repo task picks up the rest automatically:
+  // the PR on the same branch (the cross-repo task convention) and `linked`, the
+  // PRs mergebot batches with it. Returns the resolved branch (null if it couldn't
+  // be resolved at all) and the newly-tracked siblings, so addPr can also drive
+  // auto-workspace-creation.
+  async discoverSiblings(ref, linked) {
+    const otherRepos = new Set(
+      (this.config.config.repos || []).map((r) => r.github).filter((github) => github && github !== ref.github)
+    );
     const info = await this.reviews.fetchOne(ref);
-    if (!info?.branch) return { branch: null, siblings: [] };
-    const otherRepos = (this.config.config.repos || []).filter(
-      (r) => r.github && r.github !== ref.github
-    );
-    const branch = info.branch;
-    if (!otherRepos.length) return { branch: info.branch, siblings: [] };
-    const siblings = await this.reviews.findSiblings(
-      otherRepos.map((r) => ({ github: r.github, branch }))
-    );
-    const added = siblings.filter((s) => this.reviews.track(this.config, s.github, s.number));
-    if (added.length)
-      this.addPrNote.set(
-        `+${added.length} related PR${added.length === 1 ? "" : "s"} found on "${info.branch}"`
-      );
-    return { branch: info.branch, siblings: added };
+    const branch = info?.branch || null;
+    const sameBranch = branch && otherRepos.size ? await this.reviews.findSiblings([...otherRepos].map((github) => ({ github, branch }))) : [];
+    const track = (prs) => prs.filter((s) => otherRepos.has(s.github)).filter((s) => this.reviews.track(this.config, s.github, s.number)).map((s) => ({ github: s.github, number: s.number }));
+    const onBranch = track(sameBranch);
+    const onMergebot = track(linked);
+    const found = [
+      onBranch.length && `${onBranch.length} on "${branch}"`,
+      onMergebot.length && `${onMergebot.length} on mergebot`
+    ].filter(Boolean);
+    if (found.length) {
+      const note = this.addPrNote();
+      this.addPrNote.set(`${note ? `${note}; ` : ""}related PRs found: ${found.join(", ")}`);
+    }
+    return { branch, siblings: [...onBranch, ...onMergebot] };
   }
   async refresh() {
     const tracked = this.config.config.reviews || [];
-    const fpPairs = this.forwardPortPairs();
-    await Promise.all([
-      this.loadRequested(true),
-      this.reviews.loadPrInfo(tracked, true),
-      this.reviews.loadReviewStatus(tracked, true),
-      this.reviews.loadReviewStatus(fpPairs, true),
-      this.code.refreshStatuses([], [...tracked, ...fpPairs]),
-      this.tasks.reload()
-    ]);
+    const fpPairs = this.forwardPortPairs().map(({ github, number }) => ({ github, number }));
+    const openFw = this._openForwardPorts();
+    await this._watch(
+      Promise.all([
+        this.loadRequested(true),
+        this.reviews.loadPrInfo([...tracked, ...fpPairs], true),
+        this.reviews.loadReviewStatus([...this._openTracked(tracked), ...openFw], true),
+        this.code.refreshStatuses([], [...tracked, ...openFw]),
+        this.tasks.reload()
+      ])
+    );
   }
   _dialogPlugins() {
     return {
@@ -12450,8 +12776,7 @@ var ReviewsScreen = class extends Component {
   // drop the task's auto-created review workspace (createReviewWorkspace) once
   // nothing tracked still shares its branch — untracking every PR in a task
   // shouldn't leave its worktree/checkout behind forever. Skipped (does
-  // nothing) when another row on the same branch is still tracked (a
-  // multi-repo task untracked one row at a time via untrackRow) or when the
+  // nothing) when another row on the same branch is still tracked or when the
   // workspace is busy (removeSilently itself no-ops then) — the untrack action
   // was already confirmed, so this stays silent, same as cascade child removal.
   async _removeWorkspaceIfOrphaned(branch) {
@@ -12480,10 +12805,10 @@ var ReviewsScreen = class extends Component {
     ];
     if (rows.length === 1) {
       const row = rows[0];
-      actions.push({ label: "Open on GitHub", onClick: () => window.open(row.url, "_blank") });
+      actions.push({ label: "Open on GitHub", href: row.url });
       actions.push({
         label: "Open on mergebot",
-        onClick: () => window.open(this.code.mergebotUrl(row.github, row.number), "_blank")
+        href: this.code.mergebotUrl(row.github, row.number)
       });
     }
     actions.push({
@@ -12495,65 +12820,49 @@ var ReviewsScreen = class extends Component {
       new CustomEvent("action-menu", { detail: { rect, actions } })
     );
   }
-  hasRowMenu() {
-    return true;
+  hasRowMenu(row) {
+    return !row.previous;
   }
-  // a forward-port branch's menu: one Create workspace spanning every repo the
-  // branch's PRs are in, plus per-PR Open on GitHub / Open on mergebot / Send
-  // r+ (repo-suffixed only when the branch spans more than one repo).
-  openForwardPortMenu(ev, row, fp) {
-    const rect = ev.currentTarget.getBoundingClientRect();
-    const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
-    const targets = pulls.map((p) => ({ repo: this._repoFor(p.github), pull: { github: p.github, number: p.number } })).filter((t2) => !!(t2.repo && t2.repo.path));
-    const actions = [];
-    if (targets.length)
-      actions.push({
-        label: "Create workspace",
-        onClick: () => createWorkspaceFromPRs(this._dialogPlugins(), targets)
-      });
-    for (const p of pulls) {
-      const suffix = pulls.length > 1 ? ` (${this._repoLabel(p.github)})` : "";
-      actions.push({
-        label: `Open on GitHub${suffix}`,
-        onClick: () => window.open(this.code.pullRequestUrl(p.github, p.number), "_blank")
-      });
-      actions.push({
-        label: `Open on mergebot${suffix}`,
-        onClick: () => window.open(this.code.mergebotUrl(p.github, p.number), "_blank")
-      });
-      actions.push({
-        label: `Send r+${suffix}`,
-        onClick: () => this.code.postRPlus(p.github, p.number)
-      });
-    }
-    appBus.dispatchEvent(
-      new CustomEvent("action-menu", { detail: { rect, actions } })
-    );
-  }
+  // a row's menu: Create workspace (a forward port's spans every repo's PR of its
+  // version), the PR on GitHub / mergebot / runbot, and a forward port's Send r+.
+  // Untracking is the task's (group header's) menu.
   openRowMenu(ev, row) {
     const rect = ev.currentTarget.getBoundingClientRect();
     const actions = [
-      { label: "Create workspace", onClick: () => this.createRowWorkspace(row) },
-      { label: "Open on GitHub", onClick: () => window.open(row.url, "_blank") }
+      {
+        label: "Create workspace",
+        onClick: () => row.forwardPort ? this.createForwardPortWorkspace(row) : this.createRowWorkspace(row)
+      },
+      { label: "Open on GitHub", href: row.url }
     ];
-    if (row.loaded)
+    if (row.loaded || row.forwardPort)
       actions.push({
         label: "Open on mergebot",
-        onClick: () => window.open(this.code.mergebotUrl(row.github, row.number), "_blank")
+        href: this.code.mergebotUrl(row.github, row.number)
       });
-    actions.push({
-      label: "Untrack",
-      danger: true,
-      onClick: () => this.untrackRow(row)
-    });
+    if (row.head)
+      actions.push({
+        label: "Open on runbot",
+        href: `https://runbot.odoo.com/runbot/bundle/${encodeURIComponent(row.head)}`
+      });
+    if (row.forwardPort)
+      actions.push({
+        label: "Send r+",
+        title: "post '@robodoo r+' on this PR to approve it for merge",
+        onClick: () => this.code.postRPlus(row.github, row.number)
+      });
     appBus.dispatchEvent(
       new CustomEvent("action-menu", { detail: { rect, actions } })
     );
   }
-  async untrackRow(row) {
-    if (!await this._confirmUntrack([row])) return;
-    this.reviews.untrack(this.config, row.id);
-    await this._removeWorkspaceIfOrphaned(row.branch);
+  // a forward port's workspace spans every repo's PR of its task and version
+  createForwardPortWorkspace(row) {
+    const rows = this.rows().filter(
+      (r) => r.forwardPort && r.branch === row.branch && r.version === row.version
+    );
+    const targets = this._targetsFor(rows);
+    if (!targets.length) return this.createRowWorkspace(row);
+    return createWorkspaceFromPRs(this._dialogPlugins(), targets);
   }
 };
 
@@ -14255,7 +14564,7 @@ var CodePane = class extends Component {
               <button class="dash-menu-item" t-att-disabled="!r.canPush" t-att-title="this.pushRowTitle(r)" t-on-click="() => this.menuAct(() => this.pushForceRow(r))">Push (force)</button>
               <button t-if="r.entry.canPr" class="dash-menu-item" t-on-click="() => this.menuAct(() => this.openPr(r.entry))">Open PR</button>
               <button t-if="r.pr and this.prState(r.pr) === 'draft'" class="dash-menu-item" title="mark this draft PR ready for review (gh pr ready)" t-on-click="() => this.menuAct(() => this.readyPr(r))">Set PR to ready</button>
-              <button t-if="r.pr" class="dash-menu-item" title="post 'robodoo r+' on this PR to approve it for merge" t-on-click="() => this.menuAct(() => this.postRPlusRow(r))">Post r+</button>
+              <button t-if="r.pr" class="dash-menu-item" title="post '@robodoo r+' on this PR to approve it for merge" t-on-click="() => this.menuAct(() => this.postRPlusRow(r))">Post r+</button>
               <button class="dash-menu-item" t-att-disabled="!r.path" t-on-click="() => this.menuAct(() => this.openRepoEditor(r))">Open with editor</button>
               <button class="dash-menu-item" t-att-disabled="!r.path" t-on-click="() => this.menuAct(() => this.openTerminal(r.entry))">Open in terminal</button>
               <button class="dash-menu-item" t-att-disabled="!r.path" t-on-click="() => this.menuAct(() => this.openHistory(r))">See commits</button>
@@ -14664,7 +14973,7 @@ var CodePane = class extends Component {
     this.touchActivity();
     return this.code.readyPr(r.github, r.pr.number);
   }
-  // post "robodoo r+" on this checkout's PR to approve it for merge
+  // post "@robodoo r+" on this checkout's PR to approve it for merge
   postRPlusRow(r) {
     if (!r.pr || !r.github) return;
     this.touchActivity();
@@ -15003,19 +15312,19 @@ var AddonsPlugin = class _AddonsPlugin extends Plugin {
   // react to a slot's backend-minted install/upgrade Run moving running →
   // done/failed. Resume-after is backend-owned; this drives the status + reloads
   // module states when the run ends. Finalize once per run id per slot.
-  _onRun(slotId, run) {
-    if (!run) return;
+  _onRun(slotId, run2) {
+    if (!run2) return;
     const s = this.slot(slotId);
-    if (run.state === "running") {
+    if (run2.state === "running") {
       s.pending.set(false);
-      s.announced = run.id;
-      s.status.set(`${run.kind === "upgrade" ? "upgrading" : "installing"}\u2026`);
-    } else if (s.finishedRun !== run.id) {
-      s.finishedRun = run.id;
-      if (s.announced !== run.id) return;
-      const stopped = run.returncode === null;
+      s.announced = run2.id;
+      s.status.set(`${run2.kind === "upgrade" ? "upgrading" : "installing"}\u2026`);
+    } else if (s.finishedRun !== run2.id) {
+      s.finishedRun = run2.id;
+      if (s.announced !== run2.id) return;
+      const stopped = run2.returncode === null;
       s.status.set(
-        stopped ? "stopped" : run.returncode ? `failed \u2014 exit ${run.returncode}` : "done"
+        stopped ? "stopped" : run2.returncode ? `failed \u2014 exit ${run2.returncode}` : "done"
       );
       this.load(s.lastWs);
     }
