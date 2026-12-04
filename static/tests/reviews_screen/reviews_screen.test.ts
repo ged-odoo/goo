@@ -190,6 +190,30 @@ describe("Reviews screen — the queue", () => {
     expect(text(app.root.querySelector(".panel-top-right .meta"))).toBe("updated just now");
   });
 
+  it("lists a tracked mergebot forward-port under the task of its source branch", async () => {
+    const fw = prWire("odoo/odoo", 40, "saas-18.2-18.0-task-x-598464-fw", { base: "saas-18.2" });
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => ({
+          prs: [...PR_INFO.prs, fw].filter((p) =>
+            (body as { prs: PrRef[] }).prs.some(
+              (r) => r.github === p.github && r.number === p.number,
+            ),
+          ),
+        }),
+      },
+      { reviews: [...REVIEWS, { id: "odoo/odoo#40", github: "odoo/odoo", number: 40 }] },
+    );
+    expect(groupNames()).toEqual(["18.0-task-x", "17.0-fix-y", "ext-branch"]);
+    expect(groupRows("18.0-task-x").map((r) => cols(r)[1])).toEqual([
+      "odoo/odoo#1",
+      "odoo/enterprise#2",
+      "odoo/odoo#40",
+    ]);
+    // its own branch name is still the one shown on its row
+    expect(cols(groupRows("18.0-task-x")[2])[3]).toBe("saas-18.2-18.0-task-x-598464-fw");
+  });
+
   it("fetches a folded previous pull request's info only once shown", async () => {
     const [fw, pending] = MERGEBOT.forward_ports["odoo/odoo#3"];
     const mergedFw = {

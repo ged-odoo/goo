@@ -1,6 +1,7 @@
 // Reviews: a curated watchlist of other people's PRs to review, r+, and follow
 // through to merge (config.reviews). One row per tracked PR, plus one per forward
-// port once it's merged, grouped by branch name — the cross-repo convention a
+// port once it's merged, grouped by branch name (a forward-port under its source
+// branch's, see branchGroup) — the cross-repo convention a
 // multi-repo task always shares — so a task spanning several repos gets one group
 // with a single "create workspace for this task" action that
 // resolves every repo's branch at once (createWorkspaceFromPRs,
@@ -35,6 +36,7 @@ import type { RequestedPr } from "./reviews_plugin.ts";
 import type { CiCheck, PullRequestWire } from "../core/models.ts";
 import type { PrRef } from "../core/code_plugin.ts";
 import type { RepoConfig, WorkspaceConfig } from "../core/config.ts";
+import { branchGroup } from "../core/config.ts";
 import type { PrTarget } from "../workspaces_screen/dialogs.ts";
 import { ActionsCell } from "../branches_screen/cells.ts";
 import type { ActionMenuDetail, CiMenuDetail, MenuAction } from "../core/menus.ts";
@@ -220,9 +222,10 @@ export class ReviewsScreen extends Component {
         id: t.id,
         github: t.github,
         number: t.number,
-        // groups alone (by its own id) until its branch is known, so loading
-        // rows never transiently pile into one shared group
-        branch: info?.branch || t.id,
+        // the task key: the head branch, a forward-port's being its source
+        // branch's (branchGroup). Groups alone (by its own id) until the branch
+        // is known, so loading rows never transiently pile into one shared group
+        branch: info?.branch ? branchGroup(info.branch) : t.id,
         version: info?.base || "",
         head: info?.branch || "",
         headUrl: this._branchUrl(info),
@@ -270,8 +273,13 @@ export class ReviewsScreen extends Component {
   taskRows(tracked: ReviewRow[]): ReviewRow[] {
     const prInfo = this.reviews.prInfo();
     const reviewStatus = this.reviews.reviewStatus();
-    const listed: { row: ReviewRow; order: number }[] = tracked.map((row) => ({ row, order: 0 }));
-    const seen = new Set(tracked.map((r) => r.id));
+    // a tracked forward-port comes after its source's rows, at its version's
+    // place once the matrix lists it
+    const listed: { row: ReviewRow; order: number }[] = tracked.map((row) => ({
+      row,
+      order: row.head && row.head !== row.branch ? 0.5 : 0,
+    }));
+    const byId = new Map(listed.map((l) => [l.row.id, l]));
     for (const row of tracked) {
       const key = `${row.github}#${row.number}`;
       if (!isMerged(row, this.code.mergebot()[key] || "")) continue;
@@ -279,10 +287,13 @@ export class ReviewsScreen extends Component {
         const base = { ...row, version: fp.branch, forwardPort: true, important: false };
         for (const pull of forwardPortPulls(fp, row.github)) {
           const id = `${pull.github}#${pull.number}`;
-          if (seen.has(id)) continue;
-          seen.add(id);
+          const known = byId.get(id);
+          if (known) {
+            known.order = Math.max(known.order, i + 1);
+            continue;
+          }
           const info = prInfo[id];
-          listed.push({
+          const entry = {
             order: i + 1,
             row: {
               ...base,
@@ -299,7 +310,9 @@ export class ReviewsScreen extends Component {
               reviewStatus: reviewStatus[id],
               previous: 0,
             },
-          });
+          };
+          listed.push(entry);
+          byId.set(id, entry);
         }
       });
     }
