@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parsePrRef } from "../../src/reviews_screen/reviews.ts";
+import { parsePrRef, versionRank } from "../../src/reviews_screen/reviews.ts";
 
 describe("parsePrRef", () => {
   it("parses a full GitHub PR URL", () => {
@@ -24,5 +24,21 @@ describe("parsePrRef", () => {
 
   it("returns null for a URL missing the pull number", () => {
     expect(parsePrRef("https://github.com/odoo/odoo")).toBeNull();
+  });
+});
+
+describe("versionRank", () => {
+  it("orders stable and saas versions, then master, then other or unknown branches", () => {
+    const versions = ["", "main", "master", "20.0", "saas-19.4", "19.0", "saas-18.1", "18.0"];
+    expect([...versions].sort((a, b) => versionRank(a) - versionRank(b))).toEqual([
+      "18.0",
+      "saas-18.1",
+      "19.0",
+      "saas-19.4",
+      "20.0",
+      "master",
+      "main",
+      "",
+    ]);
   });
 });

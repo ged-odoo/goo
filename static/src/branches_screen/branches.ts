@@ -8,7 +8,7 @@
 // per-row kebabs keep the full branch menu (commits/push/PR/checkout/delete).
 
 import { Component, computed, usePlugin, signal, useEffect, xml } from "@odoo/owl";
-import { BASE_BRANCH_RE } from "../core/config.ts";
+import { BASE_BRANCH_RE, branchGroup } from "../core/config.ts";
 import { timeAgo } from "../core/utils.ts";
 import { CodePlugin } from "../core/code_plugin.ts";
 import { ConfigPlugin } from "../core/config_plugin.ts";
@@ -144,7 +144,8 @@ export class BranchesScreen extends Component {
   sortKey = signal("update"); // the one sortable column (kept as state for the header API)
 
   // ── the union rows, grouped by branch name ──
-  // One group per branch name; each carries its rows and is "active" when the
+  // One group per branch name (forward-ports join their source branch, see
+  // branchGroup); each carries its rows and is "active" when the
   // branch is checked out in any repo. A branch's PR rides its local row (prIndex
   // join); authored PRs with no local branch anywhere become PR-only rows.
   groups = computed((): BranchRowGroup[] => {
@@ -152,7 +153,8 @@ export class BranchesScreen extends Component {
     const repoFilter = this.repoFilter();
     const q = this.search().trim().toLowerCase();
     const byBranch = new Map<string, BranchRow[]>();
-    const push = (name: string, row: BranchRow): void => {
+    const push = (row: BranchRow): void => {
+      const name = branchGroup(row.branch);
       if (!byBranch.has(name)) byBranch.set(name, []);
       byBranch.get(name)!.push(row); // set just above when missing
     };
@@ -169,7 +171,7 @@ export class BranchesScreen extends Component {
         const prs = prsIndex[`${repo.id}:${b.name}`] || (pr ? [pr] : []);
         const hay = `${b.name} ${repo.id}` + prs.map((p) => ` ${p.title} #${p.number}`).join("");
         if (q && !hay.toLowerCase().includes(q)) continue;
-        push(b.name, {
+        push({
           kind: "local",
           id: `l:${repo.id}:${b.name}`,
           branch: b.name,
@@ -196,7 +198,7 @@ export class BranchesScreen extends Component {
         if (local.has(`${repo.id}:${pr.branch}`)) continue;
         if (q && !`${pr.branch} ${repo.id} ${pr.title} #${pr.number}`.toLowerCase().includes(q))
           continue;
-        push(pr.branch || "—", {
+        push({
           kind: "pr",
           id: `p:${pr.github}#${pr.number}`,
           branch: pr.branch || "—",
@@ -210,7 +212,8 @@ export class BranchesScreen extends Component {
         });
       }
     }
-    // within a group: config repo order (odoo before enterprise), local rows first
+    // within a group: the source branch before its forward-ports, local rows
+    // first, then config repo order (odoo before enterprise)
     const repoOrder = (this.config.config.repos || []).map((r) => r.id);
     const rank = (r: BranchRow): number => {
       const i = repoOrder.indexOf(r.repo);
@@ -223,7 +226,12 @@ export class BranchesScreen extends Component {
         name,
         rows: rows
           .slice()
-          .sort((a, b) => Number(a.kind === "pr") - Number(b.kind === "pr") || rank(a) - rank(b)),
+          .sort(
+            (a, b) =>
+              Number(a.branch !== name) - Number(b.branch !== name) ||
+              Number(a.kind === "pr") - Number(b.kind === "pr") ||
+              rank(a) - rank(b),
+          ),
         // combined last-update time for the branch (sum across its rows)
         updateSum: rows.reduce((s, r) => s + (Date.parse(r.date) || 0), 0),
       }))
@@ -252,10 +260,10 @@ export class BranchesScreen extends Component {
 
   // ── RecordList wiring ──
   rows = (): BranchRow[] => this.groups().flatMap((g) => g.rows);
-  groupByBranch = (r: BranchRow): string => r.branch;
+  groupByBranch = (r: BranchRow): string => branchGroup(r.branch);
   rowClassFn = (r: BranchRow): Record<string, boolean> => ({
     active: r.kind === "local" && r.active,
-    "row-sel": this.selected().has(r.branch),
+    "row-sel": this.selected().has(branchGroup(r.branch)),
   });
 
   sortApi = {
