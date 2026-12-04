@@ -221,6 +221,15 @@ class ScanAndRegisterTest(unittest.TestCase):
             adopted = self._run_scan(snapshot)
         self.assertIsNone(adopted)
 
+    def test_hidden_directory_is_never_adopted(self):
+        with tempfile.TemporaryDirectory() as wtdir:
+            hidden_dir = os.path.join(wtdir, ".repos")
+            make_checkout(hidden_dir)
+            age(hidden_dir, adopt.ADOPT_GRACE_SECONDS + 60)
+            snapshot = config_snapshot(worktree_dir=wtdir)
+            adopted = self._run_scan(snapshot)
+        self.assertIsNone(adopted)
+
     def test_directory_younger_than_grace_period_is_skipped(self):
         with tempfile.TemporaryDirectory() as wtdir:
             ws_dir = os.path.join(wtdir, "myfeature")
