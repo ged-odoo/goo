@@ -9439,7 +9439,7 @@ var ActionMenu = class extends Component {
 };
 var CiMenu = class extends Component {
   static template = xml`
-    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}"
+    <div class="dash-menu ci-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}"
          t-on-mouseenter="() => this.cancelClose()" t-on-mouseleave="() => this.scheduleClose()">
       <a t-foreach="this.checks()" t-as="c" t-key="c_index" class="ci-menu-item" t-att-class="c.state || 'unknown'"
          t-att-href="c.url || undefined" t-att-target="c.url ? '_blank' : undefined">
@@ -9462,6 +9462,7 @@ var CiMenu = class extends Component {
         (e) => this.openMenu(e.detail)
       );
       appBus.addEventListener("ci-menu-hide", () => this.scheduleClose());
+      document.addEventListener("click", () => this.close());
       document.addEventListener("keydown", (e) => {
         if (e.key === "Escape") this.close();
       });
@@ -11956,6 +11957,18 @@ function taskFullyMerged(rows, code) {
     });
   });
 }
+var CiCell = class extends Component {
+  // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
+  props = useProps({
+    row: t.any(),
+    screen: t.any()
+  });
+  static template = xml`
+    <t t-set="ci" t-value="this.props.screen.rowCi(this.props.row)"/>
+    <button t-if="ci" class="dash-ci rev-ci" t-att-class="ci.cls"
+            t-on-click.stop="(ev) => this.props.screen.openCiMenu(ev, ci.checks)"><span class="dash-ci-dot"/><t t-out="ci.label"/></button>
+    <span t-elif="!this.props.row.previous" class="brg-dash">—</span>`;
+};
 var StatusCell = class extends Component {
   // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
   props = useProps({
@@ -12316,6 +12329,7 @@ var ReviewsScreen = class extends Component {
     { name: "title", label: "Title", component: TitleCell, cellProps: this._cell },
     { name: "branch", label: "Branch", component: BranchCell, cellProps: this._cell },
     { name: "status", label: "Status", component: StatusCell, cellProps: this._cell },
+    { name: "ci", label: "CI", component: CiCell, cellProps: this._cell },
     { name: "act", label: "", component: ActionsCell, cellProps: this._cell }
   ]);
   // counts `load` among the loads in flight until it settles (through a plain
@@ -12369,6 +12383,19 @@ var ReviewsScreen = class extends Component {
   _repoLabel(github) {
     const repo = (this.config.config.repos || []).find((r) => r.github === github);
     return repo ? repo.id : github;
+  }
+  // a row's PR's CI checks, as a pill: red if any check failed, else amber if
+  // any is running, else green; null until that PR's checks are known
+  rowCi(row) {
+    const checks = row.number && this.reviews.prInfo()[row.id]?.ci?.checks || [];
+    if (!checks.length) return null;
+    const states = checks.map((c) => c.state);
+    const [cls, label] = states.includes("failure") ? ["fail", "Failed"] : states.includes("pending") ? ["run", "Running"] : ["pass", "Passed"];
+    return { cls, label, checks };
+  }
+  openCiMenu(ev, checks) {
+    const rect = ev.currentTarget.getBoundingClientRect();
+    appBus.dispatchEvent(new CustomEvent("ci-menu", { detail: { rect, checks } }));
   }
   // a task (group of rows) is "important" if any of its PRs is flagged
   isImportant(rows) {

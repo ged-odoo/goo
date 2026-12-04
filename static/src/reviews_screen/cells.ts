@@ -232,6 +232,22 @@ export function taskFullyMerged(
   });
 }
 
+// CI: the checks of the row's PR as a pill (ReviewsScreen.rowCi), a click
+// listing them, each linking to its build (CiMenu)
+export class CiCell extends Component {
+  // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
+  props = useProps({
+    row: t.any() as Type<ReviewRow>,
+    screen: t.any() as Type<ReviewsScreen>,
+  });
+
+  static template = xml`
+    <t t-set="ci" t-value="this.props.screen.rowCi(this.props.row)"/>
+    <button t-if="ci" class="dash-ci rev-ci" t-att-class="ci.cls"
+            t-on-click.stop="(ev) => this.props.screen.openCiMenu(ev, ci.checks)"><span class="dash-ci-dot"/><t t-out="ci.label"/></button>
+    <span t-elif="!this.props.row.previous" class="brg-dash">—</span>`;
+}
+
 export class StatusCell extends Component {
   // { row, screen } — ReviewsScreen._cell (neither validated at runtime)
   props = useProps({
