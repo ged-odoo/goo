@@ -625,7 +625,7 @@ describe("branch / PR mutations", () => {
     const { plugin, log, errors } = makePlugin();
     expect(await plugin.postRPlus("odoo/odoo", 5)).toBe(true);
     expect(be.to("/api/prs/r-plus")[0].body).toEqual({ repo: "odoo/odoo", number: 5 });
-    expect(log).toContain("posted robodoo r+ on PR #5 (odoo/odoo)");
+    expect(log).toContain("posted @robodoo r+ on PR #5 (odoo/odoo)");
     backend({ "/api/prs/r-plus": new Fail("forbidden") });
     expect(await plugin.postRPlus("odoo/odoo", 5)).toBe(false);
     expect(log).toContain("posting r+ failed: odoo/odoo#5 — forbidden");

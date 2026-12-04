@@ -559,7 +559,7 @@ class GitHubService:
 
     def post_r_plus(self, github: str, number: int) -> tuple[bool, str | None]:
         """Post the mergebot approval command on a GitHub PR via ``gh``."""
-        self.io.log_request(f"gh pr comment {number} --repo {github} --body 'robodoo r+'")
+        self.io.log_request(f"gh pr comment {number} --repo {github} --body '@robodoo r+'")
         try:
             r = self.io.run(
                 [
@@ -570,7 +570,7 @@ class GitHubService:
                     "--repo",
                     github,
                     "--body",
-                    "robodoo r+",
+                    "@robodoo r+",
                 ],
                 timeout=30,
             )

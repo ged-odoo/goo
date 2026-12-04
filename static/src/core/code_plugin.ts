@@ -745,10 +745,10 @@ export class CodePlugin extends Plugin {
   }
 
   async postRPlus(github: string, number: number): Promise<boolean> {
-    this.eventLog.add(`posting robodoo r+ on PR #${number} (${github})`);
+    this.eventLog.add(`posting @robodoo r+ on PR #${number} (${github})`);
     try {
       await postJSON("/api/prs/r-plus", { repo: github, number });
-      this.eventLog.add(`posted robodoo r+ on PR #${number} (${github})`);
+      this.eventLog.add(`posted @robodoo r+ on PR #${number} (${github})`);
       return true;
     } catch (e) {
       this.eventLog.add(

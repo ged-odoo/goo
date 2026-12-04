@@ -1253,7 +1253,7 @@ class GitHubServiceTest(unittest.TestCase):
                     "--repo",
                     "odoo/odoo",
                     "--body",
-                    "robodoo r+",
+                    "@robodoo r+",
                 ]
             ],
         )
