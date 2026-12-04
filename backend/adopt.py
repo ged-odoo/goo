@@ -1,8 +1,8 @@
 """Automatically register worktree directories that aren't yet known to goo.
 
 Runs as a daemon thread (loop()) started from server.main() -- periodically
-scans config's worktree_dir for subdirectories containing a git checkout of
-any configured repo, and registers any that aren't already a workspace, so
+scans config's worktree_dir for (non-hidden) subdirectories containing a git
+checkout of any configured repo, and registers any that aren't already a workspace, so
 worktrees created by hand, by an external script, or by anything else all show
 up in the dashboard without a manual step.
 """
@@ -75,7 +75,9 @@ def scan_and_register() -> None:
 
     adopted: list[dict[str, Any]] = []
     for name in sorted(os.listdir(worktree_dir)):
-        if name in existing_ids:
+        # a hidden directory is never a workspace: it may hold the repos' own git
+        # data (e.g. a `.repos/community` bare repo, which reports a branch too)
+        if name.startswith(".") or name in existing_ids:
             continue
         ws_dir = os.path.join(worktree_dir, name)
         if os.path.normpath(ws_dir) in existing_dirs:
