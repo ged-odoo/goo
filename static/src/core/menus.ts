@@ -4,9 +4,10 @@ import { appBus } from "./common.ts";
 // The appBus payloads that open these menus (dispatched by the screens as
 // `new CustomEvent(name, { detail })`): the anchor's rect + the items to list.
 
-// one "action-menu" entry
+// one "action-menu" entry: a link opening `href` in a new tab, or a button
 export interface MenuAction {
   label: string;
+  href?: string;
   onClick?: () => void;
   danger?: boolean;
   disabled?: boolean;
@@ -49,9 +50,13 @@ type Timer = ReturnType<typeof setTimeout>;
 export class ActionMenu extends Component {
   static template = xml`
     <div class="dash-menu action-menu" t-att-class="{hidden: !this.open()}" t-on-click.stop="() => {}">
-      <button t-foreach="this.actions()" t-as="a" t-key="a_index" class="dash-menu-item"
-              t-att-class="{danger: a.danger}" t-att-disabled="a.disabled" t-att-title="a.title || ''"
-              t-on-click="() => this.select(a)" t-out="a.label"/>
+      <t t-foreach="this.actions()" t-as="a" t-key="a_index">
+        <a t-if="a.href" class="dash-menu-item" t-att-href="a.href" target="_blank" rel="noopener"
+           t-att-title="a.title || ''" t-on-click="() => this.open.set(false)" t-out="a.label"/>
+        <button t-else="" class="dash-menu-item"
+                t-att-class="{danger: a.danger}" t-att-disabled="a.disabled" t-att-title="a.title || ''"
+                t-on-click="() => this.select(a)" t-out="a.label"/>
+      </t>
     </div>`;
 
   open = signal(false);
