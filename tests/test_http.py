@@ -376,6 +376,30 @@ class PostRoutesTest(ServerTestCase):
         self.assertEqual(status, 400)
         self.assertEqual(body, {"ok": False, "error": "database gone does not exist"})
 
+    def test_mergebot_linked_validates_then_asks_mergebot(self):
+        for bad in (
+            {},
+            {"github": "odoo/odoo"},
+            {"github": "odoo", "number": 1},
+            {"github": "odoo/odoo", "number": "1"},
+        ):
+            self.assertEqual(
+                self.json_request("POST", "/api/mergebot/linked", bad),
+                (400, {"ok": False, "error": "invalid repo or number"}),
+            )
+        source, linked = (
+            {"github": "odoo/odoo", "number": 1},
+            [{"github": "odoo/enterprise", "number": 2}],
+        )
+        with mock.patch.object(server.MERGEBOT, "linked", return_value=(source, linked)) as ask:
+            self.assertEqual(
+                self.json_request(
+                    "POST", "/api/mergebot/linked", {"github": "odoo/odoo", "number": 1}
+                ),
+                (200, {"ok": True, "source": source, "prs": linked}),
+            )
+        ask.assert_called_once_with("odoo/odoo", 1)
+
     def test_upload_dump_restores_the_uploaded_file(self):
         seen = {}
 

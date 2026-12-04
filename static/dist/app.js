@@ -10013,6 +10013,21 @@ var ReviewsPlugin = class extends Plugin {
       return [];
     }
   }
+  // the PR this one's forward-port chain starts from in its own repo (itself
+  // unless it's a forward port; null when mergebot can't tell), and the PRs
+  // mergebot batches with that source (the other repos' PRs on its forward-port
+  // matrix row) — related PRs whatever their branch is named. Never throws.
+  async findLinked(pair) {
+    try {
+      const res = await postJSON(
+        "/api/mergebot/linked",
+        pair
+      );
+      return { source: res.source || null, linked: res.prs || [] };
+    } catch {
+      return { source: null, linked: [] };
+    }
+  }
   // add/remove a {github, number} pair from config.reviews. `track` is a no-op
   // (returns false) if it's already tracked. New entries go to the front, so
   // freshly tracked PRs show up first.
@@ -12187,14 +12202,20 @@ var ReviewsScreen = class extends Component {
     this.addPrText.set("");
     await this.trackRef(ref);
   }
-  async trackRef(ref) {
+  // tracks the PR a forward-port chain starts from, not the forward port itself:
+  // the task's other versions are listed as its forward-port rows
+  async trackRef(pasted) {
+    const { source, linked } = await this.reviews.findLinked(pasted);
+    const ref = source || pasted;
+    const isSource = ref.github === pasted.github && ref.number === pasted.number;
     const added = this.reviews.track(this.config, ref.github, ref.number);
+    const via = isSource ? "" : `forward port of ${ref.github}#${ref.number}, `;
     if (!added) {
-      this.addPrNote.set("already tracked");
+      this.addPrNote.set(`${via}already tracked`);
       return;
     }
-    this.addPrNote.set("");
-    const { branch, siblings } = await this.discoverSiblings(ref);
+    this.addPrNote.set(isSource ? "" : `tracked its source, ${ref.github}#${ref.number}`);
+    const { branch, siblings } = await this.discoverSiblings(ref, linked);
     if (branch && this.config.config.auto_workspace_on_review) {
       const targets = [ref, ...siblings].map((p) => ({ repo: this._repoFor(p.github), pull: p })).filter((t2) => !!(t2.repo && t2.repo.path));
       if (targets.length) {
@@ -12205,28 +12226,31 @@ var ReviewsScreen = class extends Component {
       }
     }
   }
-  // once a PR is tracked, look for a sibling PR on the same branch in every
-  // OTHER configured repo (the cross-repo task convention) and track those too
-  // — so adding one PR of a multi-repo task picks up the rest automatically.
-  // Returns the resolved branch (null if it couldn't be resolved at all) and
-  // the newly-tracked siblings, so addPr can also drive auto-workspace-creation.
-  async discoverSiblings(ref) {
+  // once a PR is tracked, track its related PRs in every OTHER configured repo
+  // too — so adding one PR of a multi-repo task picks up the rest automatically:
+  // the PR on the same branch (the cross-repo task convention) and `linked`, the
+  // PRs mergebot batches with it. Returns the resolved branch (null if it couldn't
+  // be resolved at all) and the newly-tracked siblings, so addPr can also drive
+  // auto-workspace-creation.
+  async discoverSiblings(ref, linked) {
+    const otherRepos = new Set(
+      (this.config.config.repos || []).map((r) => r.github).filter((github) => github && github !== ref.github)
+    );
     const info = await this.reviews.fetchOne(ref);
-    if (!info?.branch) return { branch: null, siblings: [] };
-    const otherRepos = (this.config.config.repos || []).filter(
-      (r) => r.github && r.github !== ref.github
-    );
-    const branch = info.branch;
-    if (!otherRepos.length) return { branch: info.branch, siblings: [] };
-    const siblings = await this.reviews.findSiblings(
-      otherRepos.map((r) => ({ github: r.github, branch }))
-    );
-    const added = siblings.filter((s) => this.reviews.track(this.config, s.github, s.number));
-    if (added.length)
-      this.addPrNote.set(
-        `+${added.length} related PR${added.length === 1 ? "" : "s"} found on "${info.branch}"`
-      );
-    return { branch: info.branch, siblings: added };
+    const branch = info?.branch || null;
+    const sameBranch = branch && otherRepos.size ? await this.reviews.findSiblings([...otherRepos].map((github) => ({ github, branch }))) : [];
+    const track = (prs) => prs.filter((s) => otherRepos.has(s.github)).filter((s) => this.reviews.track(this.config, s.github, s.number)).map((s) => ({ github: s.github, number: s.number }));
+    const onBranch = track(sameBranch);
+    const onMergebot = track(linked);
+    const found = [
+      onBranch.length && `${onBranch.length} on "${branch}"`,
+      onMergebot.length && `${onMergebot.length} on mergebot`
+    ].filter(Boolean);
+    if (found.length) {
+      const note = this.addPrNote();
+      this.addPrNote.set(`${note ? `${note}; ` : ""}related PRs found: ${found.join(", ")}`);
+    }
+    return { branch, siblings: [...onBranch, ...onMergebot] };
   }
   async refresh() {
     const tracked = this.config.config.reviews || [];
