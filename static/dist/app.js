@@ -240,6 +240,10 @@ var SECTIONS = [
 ];
 var MERGEBOT = "https://mergebot.odoo.com";
 var BASE_BRANCH_RE = /^(master|\d+\.\d+|saas-\d+\.\d+)$/;
+var FORWARD_PORT_RE = /^(?:master|\d+\.\d+|saas-\d+\.\d+)-(.+)-(?:\d+|[\w-]{4})-fw$/;
+function branchGroup(name) {
+  return FORWARD_PORT_RE.exec(name)?.[1] ?? name;
+}
 var ARCHIVED_CATEGORY = "archived";
 function baseBranchOf(branch) {
   return (/^(saas-\d+\.\d+|\d+\.\d+|master)/.exec(branch) || ["", "master"])[1];
@@ -6260,7 +6264,8 @@ var BranchesScreen = class extends Component {
   sortKey = signal("update");
   // the one sortable column (kept as state for the header API)
   // ── the union rows, grouped by branch name ──
-  // One group per branch name; each carries its rows and is "active" when the
+  // One group per branch name (forward-ports join their source branch, see
+  // branchGroup); each carries its rows and is "active" when the
   // branch is checked out in any repo. A branch's PR rides its local row (prIndex
   // join); authored PRs with no local branch anywhere become PR-only rows.
   groups = computed(() => {
@@ -6268,7 +6273,8 @@ var BranchesScreen = class extends Component {
     const repoFilter = this.repoFilter();
     const q = this.search().trim().toLowerCase();
     const byBranch = /* @__PURE__ */ new Map();
-    const push = (name, row) => {
+    const push = (row) => {
+      const name = branchGroup(row.branch);
       if (!byBranch.has(name)) byBranch.set(name, []);
       byBranch.get(name).push(row);
     };
@@ -6283,7 +6289,7 @@ var BranchesScreen = class extends Component {
         const prs = prsIndex[`${repo.id}:${b.name}`] || (pr ? [pr] : []);
         const hay = `${b.name} ${repo.id}` + prs.map((p) => ` ${p.title} #${p.number}`).join("");
         if (q && !hay.toLowerCase().includes(q)) continue;
-        push(b.name, {
+        push({
           kind: "local",
           id: `l:${repo.id}:${b.name}`,
           branch: b.name,
@@ -6313,7 +6319,7 @@ var BranchesScreen = class extends Component {
         if (local.has(`${repo.id}:${pr.branch}`)) continue;
         if (q && !`${pr.branch} ${repo.id} ${pr.title} #${pr.number}`.toLowerCase().includes(q))
           continue;
-        push(pr.branch || "\u2014", {
+        push({
           kind: "pr",
           id: `p:${pr.github}#${pr.number}`,
           branch: pr.branch || "\u2014",
@@ -6336,7 +6342,9 @@ var BranchesScreen = class extends Component {
     const status = this.statusFilter();
     return [...byBranch.entries()].map(([name, rows]) => ({
       name,
-      rows: rows.slice().sort((a, b) => Number(a.kind === "pr") - Number(b.kind === "pr") || rank(a) - rank(b)),
+      rows: rows.slice().sort(
+        (a, b) => Number(a.branch !== name) - Number(b.branch !== name) || Number(a.kind === "pr") - Number(b.kind === "pr") || rank(a) - rank(b)
+      ),
       // combined last-update time for the branch (sum across its rows)
       updateSum: rows.reduce((s, r) => s + (Date.parse(r.date) || 0), 0)
     })).filter((g) => this._matchesStatus(g, status)).sort((a, b) => (a.updateSum - b.updateSum) * dir);
@@ -6359,10 +6367,10 @@ var BranchesScreen = class extends Component {
   }
   // ── RecordList wiring ──
   rows = () => this.groups().flatMap((g) => g.rows);
-  groupByBranch = (r) => r.branch;
+  groupByBranch = (r) => branchGroup(r.branch);
   rowClassFn = (r) => ({
     active: r.kind === "local" && r.active,
-    "row-sel": this.selected().has(r.branch)
+    "row-sel": this.selected().has(branchGroup(r.branch))
   });
   sortApi = {
     key: () => this.sortKey(),
@@ -12006,6 +12014,12 @@ function parsePrRef(text) {
   if (short) return { github: short[1], number: Number(short[2]) };
   return null;
 }
+function versionRank(version) {
+  if (version === "master") return 1e6;
+  const match = /^(?:saas-)?(\d+)\.(\d+)$/.exec(version);
+  if (match) return Number(match[1]) * 100 + Number(match[2]);
+  return version ? 1e7 : 1e8;
+}
 var ReviewsScreen = class extends Component {
   static components = { Panel, RecordList, TaskButton };
   static template = xml`
@@ -12140,9 +12154,10 @@ var ReviewsScreen = class extends Component {
         id: t2.id,
         github: t2.github,
         number: t2.number,
-        // groups alone (by its own id) until its branch is known, so loading
-        // rows never transiently pile into one shared group
-        branch: info?.branch || t2.id,
+        // the task key: the head branch, a forward-port's being its source
+        // branch's (branchGroup). Groups alone (by its own id) until the branch
+        // is known, so loading rows never transiently pile into one shared group
+        branch: info?.branch ? branchGroup(info.branch) : t2.id,
         version: info?.base || "",
         head: info?.branch || "",
         headUrl: this._branchUrl(info),
@@ -12184,8 +12199,11 @@ var ReviewsScreen = class extends Component {
   taskRows(tracked) {
     const prInfo = this.reviews.prInfo();
     const reviewStatus = this.reviews.reviewStatus();
-    const listed = tracked.map((row) => ({ row, order: 0 }));
-    const seen = new Set(tracked.map((r) => r.id));
+    const listed = tracked.map((row) => ({
+      row,
+      order: row.head && row.head !== row.branch ? 0.5 : 0
+    }));
+    const byId = new Map(listed.map((l) => [l.row.id, l]));
     for (const row of tracked) {
       const key = `${row.github}#${row.number}`;
       if (!isMerged(row, this.code.mergebot()[key] || "")) continue;
@@ -12193,10 +12211,13 @@ var ReviewsScreen = class extends Component {
         const base = { ...row, version: fp.branch, forwardPort: true, important: false };
         for (const pull of forwardPortPulls(fp, row.github)) {
           const id = `${pull.github}#${pull.number}`;
-          if (seen.has(id)) continue;
-          seen.add(id);
+          const known = byId.get(id);
+          if (known) {
+            known.order = Math.max(known.order, i + 1);
+            continue;
+          }
           const info = prInfo[id];
-          listed.push({
+          const entry = {
             order: i + 1,
             row: {
               ...base,
@@ -12213,7 +12234,9 @@ var ReviewsScreen = class extends Component {
               reviewStatus: reviewStatus[id],
               previous: 0
             }
-          });
+          };
+          listed.push(entry);
+          byId.set(id, entry);
         }
       });
     }
@@ -12222,7 +12245,13 @@ var ReviewsScreen = class extends Component {
       const i = repos.indexOf(github);
       return i < 0 ? repos.length : i;
     };
-    listed.sort((a, b) => a.order - b.order || repoOrder(a.row.github) - repoOrder(b.row.github));
+    const odooRank = (github) => {
+      const i = ["odoo/odoo", "odoo/enterprise"].indexOf(github);
+      return i < 0 ? 2 : i;
+    };
+    listed.sort(
+      (a, b) => versionRank(a.row.version) - versionRank(b.row.version) || odooRank(a.row.github) - odooRank(b.row.github) || repoOrder(a.row.github) - repoOrder(b.row.github) || a.order - b.order
+    );
     const latest = Math.max(...listed.map((l) => l.order));
     const isPrevious = (l) => l.order < latest && isMerged(l.row, this.code.mergebot()[l.row.id] || "");
     const previous = listed.filter(isPrevious).length;

@@ -402,6 +402,17 @@ export const SECTIONS = [
 export const MERGEBOT = "https://mergebot.odoo.com";
 export const BASE_BRANCH_RE = /^(master|\d+\.\d+|saas-\d+\.\d+)$/;
 
+// a mergebot forward-port branch: "<target>-<source branch>-<id>-fw", the id a
+// number or a 4-char random token (every port of a PR is named after its
+// original source branch)
+const FORWARD_PORT_RE = /^(?:master|\d+\.\d+|saas-\d+\.\d+)-(.+)-(?:\d+|[\w-]{4})-fw$/;
+
+// the group a branch is listed under: a forward-port joins the branch it was
+// ported from (20.0-18.0-fix-jum-598464-fw → 18.0-fix-jum), any other its own name
+export function branchGroup(name: string): string {
+  return FORWARD_PORT_RE.exec(name)?.[1] ?? name;
+}
+
 // the reserved workspace category: archived workspaces group here, always rendered
 // as the LAST list group (even when categories are disabled). Not part of the
 // configurable workspace_categories order.
