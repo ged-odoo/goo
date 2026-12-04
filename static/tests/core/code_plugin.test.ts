@@ -5,6 +5,7 @@ import { EventLogPlugin } from "../../src/core/event_log_plugin.ts";
 import { DialogPlugin } from "../../src/core/dialog_plugin.ts";
 import { StorePlugin } from "../../src/core/store_plugin.ts";
 import { PullRequest } from "../../src/core/models.ts";
+import { cacheGet, cachePut } from "../../src/core/idb.ts";
 import { createPluginHarness } from "../helpers/plugin_harness.ts";
 import type { RepoConfig } from "../../src/core/config.ts";
 import type { BranchInfo, RunbotBranchStatus } from "../../src/core/observed_models.ts";
@@ -142,46 +143,24 @@ describe("CodePlugin._groups", () => {
   });
 });
 
-describe("CodePlugin._cache / instant-paint localStorage cache", () => {
-  afterEach(() => localStorage.clear());
-
-  it("returns null when nothing is cached", () => {
-    const { plugin } = makePlugin();
-    expect(plugin._cache()).toBeNull();
-  });
-
-  it("returns null for malformed JSON instead of throwing", () => {
-    localStorage.setItem(PRS_CACHE_KEY, "{not json");
-    const { plugin } = makePlugin();
-    expect(plugin._cache()).toBeNull();
-  });
-
-  it("returns null when the cached shape is incomplete (missing at/branchRepos)", () => {
-    localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ at: 0 }));
-    const { plugin } = makePlugin();
-    expect(plugin._cache()).toBeNull();
-  });
-
-  it("returns a well-formed cache entry as-is", () => {
-    const cached = { at: 123, branchRepos: [{ id: "community", branches: [] }] };
-    localStorage.setItem(PRS_CACHE_KEY, JSON.stringify(cached));
-    const { plugin } = makePlugin();
-    expect(plugin._cache()).toEqual(cached);
-  });
-});
-
 describe("CodePlugin setup() — instant paint from the cache", () => {
-  afterEach(() => localStorage.clear());
-
-  it("keeps each cached repo's resolved push fork, so the PR-create link targets it on reload", () => {
+  it("keeps each cached repo's resolved push fork, so the PR-create link targets it on reload", async () => {
     // what load() writes: the store's own repoStatusList() rows (camelCase pushGithub)
-    const cached = {
+    await cachePut(PRS_CACHE_KEY, {
       at: 123,
       branchRepos: [{ id: "community", current: "feat", branches: [], pushGithub: "me/odoo" }],
-    };
-    localStorage.setItem(PRS_CACHE_KEY, JSON.stringify(cached));
+    });
     const { plugin } = makePlugin();
+    await plugin._hydrated;
     expect(plugin.groups().pushGithubByRepo.community).toBe("me/odoo");
+    expect(plugin.at()).toBe(123);
+  });
+
+  it("paints nothing from an incomplete snapshot", async () => {
+    await cachePut(PRS_CACHE_KEY, { at: 0 });
+    const { plugin } = makePlugin();
+    await plugin._hydrated;
+    expect(plugin.store.repoStatusList()).toEqual([]);
   });
 });
 
@@ -270,11 +249,28 @@ describe("CodePlugin.reposWithGithub / isExternalRepo", () => {
 describe("CodePlugin.loadMergebot dedup", () => {
   beforeEach(() => vi.stubGlobal("fetch", vi.fn()));
 
-  it("doesn't re-fetch a PR whose mergebot state is already held", async () => {
-    const { plugin, store } = makePlugin();
-    store.mergeMergebot({ "odoo/odoo#1": "approved" }, {}, { "odoo/odoo#1": [] });
-    await plugin.loadMergebot([{ github: "odoo/odoo", number: 1 }]);
-    expect(fetch).not.toHaveBeenCalled();
+  it("shows cached states at once, re-asks an open PR's once per session, never a merged one's", async () => {
+    await cachePut("oo-mergebot-cache", {
+      states: { "odoo/odoo#1": "approved", "odoo/odoo#2": "merged" },
+      details: {},
+      forwardPorts: { "odoo/odoo#1": [], "odoo/odoo#2": [] },
+    });
+    const { plugin } = makePlugin();
+    respondWith({ states: { "odoo/odoo#1": "staged" }, details: {}, forward_ports: {} });
+    const prs = [
+      { github: "odoo/odoo", number: 1 },
+      { github: "odoo/odoo", number: 2 },
+    ];
+    const load = plugin.loadMergebot(prs);
+    await plugin._hydrated;
+    expect(plugin.mergebot()).toEqual({ "odoo/odoo#1": "approved", "odoo/odoo#2": "merged" });
+    await load;
+    await plugin.loadMergebot(prs);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(vi.mocked(fetch).mock.calls[0][1]!.body as string).prs).toEqual([prs[0]]);
+    expect(plugin.mergebot()["odoo/odoo#1"]).toBe("staged");
+    const cached = await cacheGet<{ states: Record<string, string> }>("oo-mergebot-cache");
+    expect(cached!.states).toEqual({ "odoo/odoo#1": "staged", "odoo/odoo#2": "merged" });
   });
 
   it("fetches an unknown PR and merges the result into the store", async () => {

@@ -7,6 +7,7 @@ import { ConfigPlugin } from "./config_plugin.ts";
 import { StorePlugin } from "./store_plugin.ts";
 import { EventLogPlugin } from "./event_log_plugin.ts";
 import { DialogPlugin } from "./dialog_plugin.ts";
+import { cacheGet, cachePut } from "./idb.ts";
 import { postJSON } from "./utils.ts";
 import type { PostJSONError } from "./utils.ts";
 import { PullRequest, branchKey } from "./models.ts";
@@ -21,6 +22,7 @@ import type {
 import { Plugin, usePlugin, signal, computed } from "@odoo/owl";
 
 const PRS_CACHE_KEY = "oo-prs-cache";
+const MERGEBOT_CACHE_KEY = "oo-mergebot-cache";
 const WORKSPACE_REFRESH_TTL = 10 * 60 * 1000;
 
 // Every `catch (e)` below catches what postJSON / fetch reject with — an Error
@@ -124,10 +126,17 @@ export interface RebasePlanStep {
 // rewriteHistory's thrown error: `inProgress` = a conflict left the rebase mid-flight
 export type RewriteHistoryError = PostJSONError & { inProgress?: boolean };
 
-// the instant-paint branch cache in localStorage
+// the instant-paint branch cache (idb.ts)
 interface BranchCache {
   at: number;
   branchRepos: ReturnType<StorePlugin["repoStatusList"]>;
+}
+
+// the last-known mergebot data (idb.ts), shaped like loadMergebot's reply
+interface MergebotCache {
+  states: Record<string, string>;
+  details: Record<string, string | null>;
+  forwardPorts: Record<string, ForwardPortRow[]>;
 }
 
 // per-item outcome of the batch git endpoints
@@ -152,7 +161,8 @@ export class CodePlugin extends Plugin {
   mbDetails = this.store.mbDetails; // "github#number" -> blocked-reason detail
   mbForwardPorts = this.store.mbForwardPorts; // "github#number" -> subsequent branch rows
   runbot = this.store.runbot; // branch name -> runbot status
-  at = signal(this._cache()?.at || 0);
+  at = signal(0);
+  _branchCacheAt = 0; // the cached branch snapshot's stamp, 0 while none is cached
   // branchKey -> a PR resolved by head ref (forward ports / colleagues' PRs the
   // authored `prs()` fetch misses), or null once looked up and none was found (so
   // we don't re-ask). Overlaid onto the authored prIndex in `_groups()`.
@@ -178,35 +188,63 @@ export class CodePlugin extends Plugin {
   // while a request is still running should join it, not start another scan.
   _workspaceLoads = new Map<string, Promise<unknown>>();
   _headPending = new Set<string>(); // branchKeys a head-ref PR lookup is asking right now
+  _mbAsked = new Set<string>(); // "github#number"s whose mergebot state was asked this session
+  _hydrated: Promise<void> = Promise.resolve();
   // grouped, sorted view model — recomputed only when its inputs change
   groups = computed((): CodeGroups => this._groups());
 
-  // hydrate the store from the instant-paint cache once, so a reload doesn't flash
-  // empty until the branch fetch lands (branches are local git — uncached server-side).
-  // The cached snapshots carry an old stamp, so the fresh fetch's later `at` wins.
   setup(): void {
-    const c = this._cache();
-    if (c && c.branchRepos) {
+    this._hydrated = this._hydrate();
+  }
+
+  // hydrate the store from the cache once, so a reload doesn't flash empty until
+  // the fetches land: the branches (local git, uncached server-side) and the
+  // mergebot states. The cached branch snapshots carry an old stamp, so a fresh
+  // fetch's later `at` wins even if it lands first; loadMergebot waits for this.
+  async _hydrate(): Promise<void> {
+    const [branches, mergebot] = await Promise.all([
+      cacheGet<BranchCache>(PRS_CACHE_KEY),
+      cacheGet<MergebotCache>(MERGEBOT_CACHE_KEY),
+    ]);
+    if (branches?.at && branches.branchRepos) {
       // the cache holds the store's own rows (camelCase pushGithub), mergeRepoStatus
       // reads the wire shape (push_github)
-      const repos = c.branchRepos.map((r) => ({ ...r, push_github: r.pushGithub }));
-      this.store.mergeRepoStatus(repos, c.at || 0, { authoritative: false });
+      const repos = branches.branchRepos.map((r) => ({ ...r, push_github: r.pushGithub }));
+      this.store.mergeRepoStatus(repos, branches.at, { authoritative: false });
+      this._branchCacheAt = branches.at;
+      if (!this.at()) this.at.set(branches.at);
+    }
+    if (mergebot) {
+      this.store.mergeMergebot(mergebot.states, mergebot.details, mergebot.forwardPorts);
     }
   }
 
-  // mergebot state for the given PRs. Only fetch what we don't already hold and
-  // isn't already in flight — that `have`-based dedup is what stops the screens'
-  // load effects (which re-run when the signal updates) from looping. An armed one-shot
-  // refresh widens the batch to the given PRs in scope (held ones included) and asks
-  // the server to re-scrape; the held badges stay visible and update in place.
+  // keep the cached branch snapshot in step with the store; `at` stamps a fresh
+  // full fetch, otherwise only an existing snapshot is updated
+  _saveBranches(at = this._branchCacheAt): void {
+    if (!at) return;
+    this._branchCacheAt = at;
+    cachePut(PRS_CACHE_KEY, { at, branchRepos: this.store.repoStatusList() });
+  }
+
+  // mergebot state for the given PRs. Only fetch what we don't already hold, or
+  // only hold from the cache and haven't re-asked this session (a merged PR's is
+  // final: kept as cached), and isn't already in flight — that dedup is what stops
+  // the screens' load effects (which re-run when the signal updates) from looping.
+  // An armed one-shot refresh widens the batch to the given PRs in scope (held ones
+  // included) and asks the server to re-scrape; the held badges stay visible and
+  // update in place.
   async loadMergebot(prs: PrRef[]): Promise<void> {
+    await this._hydrated;
     const refresh = this._mbRefresh;
     const inScope = (k: string) => refresh === true || (refresh instanceof Set && refresh.has(k));
     const have = this.mergebot();
     const forwardPorts = this.mbForwardPorts();
     const todo = prs.filter((p) => {
       const k = `${p.github}#${p.number}`;
-      return (inScope(k) || !(k in have) || !(k in forwardPorts)) && !this.store.mbPending.has(k);
+      if (this.store.mbPending.has(k)) return false;
+      if (inScope(k) || !(k in have) || !(k in forwardPorts)) return true;
+      return !this._mbAsked.has(k) && have[k] !== "merged";
     });
     if (!todo.length) return;
     this._mbRefresh = null; // consumed by this batch — dedup resumes when it lands
@@ -235,10 +273,18 @@ export class CodePlugin extends Plugin {
         Object.entries(rawForwardPorts).filter(([k]) => k in states),
       );
       this.store.mergeMergebot(states, details, forwardPorts);
+      cachePut(MERGEBOT_CACHE_KEY, {
+        states: this.mergebot(),
+        details: this.mbDetails(),
+        forwardPorts: this.mbForwardPorts(),
+      });
     } catch {
-      /* leave states blank on failure */
+      /* leave states blank (or as cached) on failure */
     } finally {
-      keys.forEach((k) => this.store.mbPending.delete(k));
+      keys.forEach((k) => {
+        this.store.mbPending.delete(k);
+        this._mbAsked.add(k);
+      });
     }
   }
 
@@ -303,17 +349,6 @@ export class CodePlugin extends Plugin {
   // only 404 — those services don't index it). Keyed by the github slug PRs carry.
   isExternalRepo(github: string): boolean {
     return !!github && !!this.config.config.repos.find((r) => r.github === github)?.external;
-  }
-
-  // last-known branches, kept only for an instant first paint on reload (PRs are
-  // now server-cached and always fetched fresh, so they're no longer stored here)
-  _cache(): BranchCache | null {
-    try {
-      const c = JSON.parse(localStorage.getItem(PRS_CACHE_KEY) ?? "null");
-      return c && c.at && c.branchRepos ? c : null;
-    } catch {
-      return null;
-    }
   }
 
   // Branches come from local git (fast, volatile) and PRs/runbot/mergebot are now
@@ -381,11 +416,7 @@ export class CodePlugin extends Plugin {
     const [ok] = await Promise.all([branchesP, prsP]);
     this.loading.set(false);
     this.at.set(at);
-    // keep the instant-paint cache in step with the store's current branch snapshots
-    if (ok) {
-      const branchRepos = this.store.repoStatusList();
-      localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ at, branchRepos }));
-    }
+    if (ok) this._saveBranches(at);
     // branches + authored PRs have landed; resolve the leftover branches (remote,
     // non-base, no authored PR) by head ref so forward-port PRs still show — in the
     // same repo scope as the branch fetch (each lookup is a `gh` call; a one-workspace
@@ -558,13 +589,8 @@ export class CodePlugin extends Plugin {
     try {
       const b = await postJSON<{ repos: RepoStatusWire[] }>("/api/code/branches", { repos });
       this.store.mergeRepoStatus(b.repos, at, { authoritative: false }); // only these changed
-      // keep the instant-paint cache in step, so a reload right after doesn't flash
-      // the pre-checkout branch for the repos we just refreshed
-      const cache = this._cache();
-      if (cache) {
-        const branchRepos = this.store.repoStatusList();
-        localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ ...cache, branchRepos }));
-      }
+      // so a reload right after doesn't flash the pre-checkout branch
+      this._saveBranches();
     } catch (e) {
       this.error.set((e as Error).message);
     }
@@ -935,11 +961,7 @@ export class CodePlugin extends Plugin {
   // reload would re-fetch every branch's runbot badge, which is pointless here
   _dropBranch(repo: string, branch: string): void {
     this.store.dropBranch(repo, branch);
-    const cache = this._cache();
-    if (cache) {
-      const branchRepos = this.store.repoStatusList();
-      localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ ...cache, branchRepos }));
-    }
+    this._saveBranches();
   }
 
   async deleteBranch(

@@ -83,6 +83,14 @@ _PR_FRAGMENT = (
 )
 
 
+def _head_repo(pr: dict[str, Any]) -> str:
+    """The "owner/name" of the repo a `gh pr view` PR's head branch lives in, or
+    "" when gh didn't say (e.g. its fork was deleted)."""
+    owner = (pr.get("headRepositoryOwner") or {}).get("login")
+    name = (pr.get("headRepository") or {}).get("name")
+    return f"{owner}/{name}" if owner and name else ""
+
+
 def _head_pr(gh_repo: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
     """The PullRequest dict of the best of a branch's head-ref PRs (an open one is
     the live one; otherwise the most recently touched), or None when it has none."""
@@ -325,7 +333,7 @@ class GitHubService:
                     "--repo",
                     gh_repo,
                     "--json",
-                    "number,title,body,url,state,isDraft,headRefName,createdAt,updatedAt,statusCheckRollup",
+                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup",
                 ],
                 timeout=30,
             )
@@ -344,6 +352,8 @@ class GitHubService:
                 state=(pr.get("state") or "").lower(),
                 branch=pr.get("headRefName", ""),
                 relation="tracked",
+                base=pr.get("baseRefName", ""),
+                head_repo=_head_repo(pr),
                 draft=pr.get("isDraft", False),
                 created_at=pr.get("createdAt", ""),
                 updated_at=pr.get("updatedAt", ""),

@@ -12,6 +12,7 @@ import type { RepoConfig } from "../../src/core/config.ts";
 import type { BranchInfo, RepoStatusWire } from "../../src/core/observed_models.ts";
 import type { PullRequestWire } from "../../src/core/models.ts";
 import { createPluginHarness } from "../helpers/plugin_harness.ts";
+import { cacheGet, cachePut } from "../../src/core/idb.ts";
 import { NO_MANAGER } from "../helpers/plugin.ts";
 
 const PRS_CACHE_KEY = "oo-prs-cache";
@@ -172,12 +173,10 @@ describe("load(): branches + PRs + head-ref lookups", () => {
     ]);
     expect(plugin.groups().prIndex["community:17.0-fw-jpp"].number).toBe(9);
     // the cache paints the same branches on the next reload
-    const cached = JSON.parse(localStorage.getItem(PRS_CACHE_KEY)!);
-    expect(cached.branchRepos.map((r: { id: string }) => r.id).sort()).toEqual([
-      "community",
-      "enterprise",
-    ]);
+    const cached = await cacheGet<{ branchRepos: { id: string }[] }>(PRS_CACHE_KEY);
+    expect(cached!.branchRepos.map((r) => r.id).sort()).toEqual(["community", "enterprise"]);
     const reloaded = makePlugin();
+    await reloaded.plugin._hydrated;
     expect(branchNames(reloaded.store, "community")).toContain("17.0-fw-jpp");
     expect(branchNames(store, "community")).toContain("local-only");
     // the PR-create link targets the push remote's resolved fork
@@ -265,7 +264,7 @@ describe("load(): branches + PRs + head-ref lookups", () => {
     await plugin.load();
     expect(plugin.error()).toMatch(/git exploded|gh down/);
     expect(plugin.loading()).toBe(false);
-    expect(localStorage.getItem(PRS_CACHE_KEY)).toBeNull();
+    expect(await cacheGet(PRS_CACHE_KEY)).toBeUndefined();
   });
 
   it("a failed head-ref lookup is reported as the screen's error", async () => {
@@ -375,18 +374,19 @@ describe("branch-state reads", () => {
   });
 
   it("refreshBranches keeps the instant-paint cache in step; nothing to refresh asks nothing", async () => {
-    localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ at: 1, branchRepos: [] }));
+    await cachePut(PRS_CACHE_KEY, { at: 1, branchRepos: [] });
     const be = backend({
       "/api/code/branches": {
         repos: [{ id: "community", current: "feat", branches: [br("feat")] }],
       },
     });
     const { plugin } = makePlugin();
+    await plugin._hydrated;
     await plugin.refreshBranches(new Set(["unknown-repo"]));
     expect(be.calls).toHaveLength(0);
     await plugin.refreshBranches(new Set(["community"]));
-    const cached = JSON.parse(localStorage.getItem(PRS_CACHE_KEY)!);
-    expect(cached.branchRepos[0]).toMatchObject({ id: "community", current: "feat" });
+    const cached = await cacheGet<{ branchRepos: unknown[] }>(PRS_CACHE_KEY);
+    expect(cached!.branchRepos[0]).toMatchObject({ id: "community", current: "feat" });
   });
 
   it("loadWorktreeBranches reads a worktree's own checkouts into its own rows, sharing an in-flight read", async () => {
@@ -546,9 +546,10 @@ describe("branch / PR mutations", () => {
   }
 
   it("deleteBranch: confirm deletes locally + on the push remote, and drops the row", async () => {
-    localStorage.setItem(PRS_CACHE_KEY, JSON.stringify({ at: 1, branchRepos: [] }));
+    await cachePut(PRS_CACHE_KEY, { at: 1, branchRepos: [] });
     const be = backend({ "/api/code/branches/delete": {} });
     const { plugin, store, dialogs } = makePlugin();
+    await plugin._hydrated;
     seed(store);
     await plugin.deleteBranch("feat", "community", "/src/community", true);
     expect(dialogs.open).toHaveBeenCalledWith(
@@ -561,9 +562,8 @@ describe("branch / PR mutations", () => {
       push_remote: "dev",
     });
     expect(branchNames(store, "community")).toEqual(["keep"]);
-    expect(JSON.parse(localStorage.getItem(PRS_CACHE_KEY)!).branchRepos[0].branches).toHaveLength(
-      1,
-    );
+    const cached = await cacheGet<{ branchRepos: { branches: unknown[] }[] }>(PRS_CACHE_KEY);
+    expect(cached!.branchRepos[0].branches).toHaveLength(1);
     expect(plugin.busy()).toBe(false);
   });
 

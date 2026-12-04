@@ -18,6 +18,7 @@ export const prWire = (github: string, number: number, branch: string, extra = {
   branch,
   title: `Title ${number}`,
   url: `https://github.com/${github}/pull/${number}`,
+  head_repo: `odoo-dev/${github.split("/")[1]}`,
   state: "open",
   draft: false,
   ...extra,
@@ -25,10 +26,12 @@ export const prWire = (github: string, number: number, branch: string, extra = {
 
 export const PR_INFO = {
   prs: [
-    prWire("odoo/odoo", 1, "18.0-task-x"),
-    prWire("odoo/enterprise", 2, "18.0-task-x", { draft: true }),
-    prWire("odoo/odoo", 3, "17.0-fix-y", { state: "closed" }),
-    prWire("other/lib", 4, "ext-branch"),
+    prWire("odoo/odoo", 1, "18.0-task-x", { base: "18.0" }),
+    prWire("odoo/enterprise", 2, "18.0-task-x", { base: "18.0", draft: true }),
+    prWire("odoo/odoo", 3, "17.0-fix-y", { base: "17.0", state: "closed" }),
+    prWire("other/lib", 4, "ext-branch", { base: "main" }),
+    // odoo/odoo#3's forward port (not tracked itself)
+    prWire("odoo/odoo", 30, "18.0-17.0-fix-y-fw", { base: "18.0" }),
   ],
 };
 
