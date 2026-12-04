@@ -746,7 +746,6 @@ describe("Reviews screen — untracking", () => {
   it("Untrack all merged drops every fully merged task after confirmation", async () => {
     app = await mount({ "/api/mergebot": ALL_MERGED });
     const btn = (): HTMLButtonElement => button(app.root, "Untrack all merged (1)");
-    expect(btn().disabled).toBe(false);
     await click(btn());
     expect(text(dialog()?.querySelector(".dialog-title"))).toBe("Untrack 1 fully-merged task?");
     await clickDialog("Discard");
@@ -754,7 +753,7 @@ describe("Reviews screen — untracking", () => {
     await click(btn());
     await clickDialog("Untrack");
     expect(groupNames()).toEqual(["18.0-task-x", "ext-branch"]);
-    expect(button(app.root, "Untrack all merged (0)").disabled).toBe(true);
+    expect(text(app.root).includes("Untrack all merged")).toBe(false);
   });
 
   it("untracking one PR of a multi-repo task asks for that task's group", async () => {
