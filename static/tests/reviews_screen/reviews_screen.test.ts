@@ -262,6 +262,55 @@ describe("Reviews screen — the queue", () => {
     expect(cols(groupRows("18.0-task-x")[2])[3]).toBe("saas-18.2-18.0-task-x-598464-fw");
   });
 
+  it("folds by version across linked chains starting at different versions", async () => {
+    const pull = (github: string, number: number, status: string) => ({
+      github,
+      number,
+      status,
+      detail: "",
+      category: "",
+    });
+    const row = (branch: string, ...pulls: ReturnType<typeof pull>[]) => ({
+      branch,
+      cells: [{ repository: "odoo/odoo", pulls }],
+    });
+    // the community chain starts at 17.0, the enterprise one at 18.0: the latest
+    // version's rows stay listed, merged or not
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => ({
+          prs: [
+            ...PR_INFO.prs,
+            prWire("odoo/enterprise", 5, "17.0-fix-y", { base: "18.0", state: "closed" }),
+          ].filter((p) =>
+            (body as { prs: PrRef[] }).prs.some(
+              (r) => r.github === p.github && r.number === p.number,
+            ),
+          ),
+        }),
+        "/api/mergebot": mergebotRoute({
+          ...MERGEBOT,
+          states: { ...MERGEBOT.states, "odoo/enterprise#5": "merged" },
+          forward_ports: {
+            "odoo/odoo#3": [
+              row("18.0", pull("odoo/odoo", 30, "merged at x")),
+              row("saas-18.1", pull("odoo/odoo", 31, "opened")),
+            ],
+            "odoo/enterprise#5": [row("saas-18.1", pull("odoo/enterprise", 51, "merged at y"))],
+          },
+        }),
+      },
+      {
+        reviews: [...REVIEWS, { id: "odoo/enterprise#5", github: "odoo/enterprise", number: 5 }],
+      },
+    );
+    expect(groupRows("17.0-fix-y").map((r) => cols(r)[1] || cols(r)[2])).toEqual([
+      "Show 3 previous pull requests",
+      "odoo/odoo#31",
+      "odoo/enterprise#51",
+    ]);
+  });
+
   it("fetches a folded previous pull request's info only once shown", async () => {
     const [fw, pending] = MERGEBOT.forward_ports["odoo/odoo#3"];
     const mergedFw = {
@@ -341,7 +390,8 @@ describe("Reviews screen — the queue", () => {
     expect(text(groupRows("18.0-task-x")[0].querySelector(".rev-pr-title"))).toBe("Title 1");
     expect(refresh.disabled).toBe(true);
     expect(refresh.querySelector(".rev-refresh-spin")).not.toBeNull();
-    // the closed (mergebot-merged) PR's info and state are final: not asked again
+    // the closed (mergebot-merged) PR's info is final: not asked again — but not its
+    // mergebot state yet, fw-bot's forward ports of it aren't all merged
     const asked = (route: string) =>
       app
         .callsTo(route)
@@ -352,7 +402,7 @@ describe("Reviews screen — the queue", () => {
       "odoo/odoo#30",
       "other/lib#4",
     ]);
-    expect(asked("/api/mergebot")).not.toContain("odoo/odoo#3");
+    expect(asked("/api/mergebot")).toContain("odoo/odoo#3");
     release();
     await app.settle();
     expect(text(groupRows("18.0-task-x")[0].querySelector(".rev-pr-title"))).toBe("Fresh 1");

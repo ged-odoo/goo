@@ -357,6 +357,10 @@ class MergebotService:
                 # no subsequent branches. It also distinguishes a fetched merged PR
                 # from a client-side persisted "merged" seed.
                 forward_ports[key] = ports
+            if supported and state == "merged" and not self._chain_settled(ports, p["github"]):
+                # a merged PR's matrix keeps growing as fw-bot opens and merges its
+                # forward ports: re-scrape it on the next ask until the chain is done
+                self.cache.invalidate(key)
             if supported is None:
                 # transient failure — don't pin a blank for the whole TTL
                 self.cache.invalidate(key)
@@ -373,6 +377,21 @@ class MergebotService:
                 missing.add(p["github"])
         unsupported = sorted(missing - reachable)
         return states, details, forward_ports, unsupported
+
+    @staticmethod
+    def _chain_settled(ports: list[dict[str, Any]], github: str) -> bool:
+        """Whether nothing is left for fw-bot to open or mergebot to merge in
+        `github`: every forward-port row holds merged pulls of it, up to the end or
+        to a closed one (which stops the chain)."""
+        for row in ports:
+            pulls = [
+                pull for cell in row["cells"] for pull in cell["pulls"] if pull["github"] == github
+            ]
+            if any(re.match(r"closed\b", pull["status"], re.I) for pull in pulls):
+                return True
+            if not pulls or not all(re.match(r"merged\b", pull["status"], re.I) for pull in pulls):
+                return False
+        return True
 
     def linked(
         self, github: str, number: int
