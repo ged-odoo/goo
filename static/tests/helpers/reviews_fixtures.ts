@@ -73,8 +73,14 @@ const askedKeys = (body: unknown): Set<string> =>
 const pick = <T>(rec: Record<string, T>, keys: Set<string>): Record<string, T> =>
   Object.fromEntries(Object.entries(rec).filter(([k]) => keys.has(k)));
 
+type MergebotReply = {
+  states: Record<string, string>;
+  details: Record<string, string>;
+  forward_ports: Record<string, (typeof FW_PORTS)["odoo/odoo#3"]>;
+};
+
 export const mergebotRoute =
-  (mb: typeof MERGEBOT = MERGEBOT) =>
+  (mb: MergebotReply = MERGEBOT) =>
   (body: unknown) => {
     const keys = askedKeys(body);
     return {

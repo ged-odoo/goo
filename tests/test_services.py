@@ -766,6 +766,36 @@ class MergebotServiceTest(unittest.TestCase):
         self.assertEqual(len([u for u in io.http_calls if "pull/1" in u]), 2)  # re-fetched
         self.assertEqual(len([u for u in io.http_calls if "pull/2" in u]), 1)  # cached
 
+    def test_merged_pr_with_pending_forward_ports_is_not_cached(self):
+        # fw-bot keeps opening forward ports after the source PR merged: its matrix
+        # is re-scraped until every forward port in its repo is merged
+        def page(fp_status):
+            return f"""
+                <div class="alert alert-success">merged</div>
+                <table class="table table-bordered table-sm">
+                  <thead><tr><th></th><th>odoo/odoo</th><th>odoo/enterprise</th></tr></thead>
+                  <tbody>
+                    <tr><td>18.0</td>
+                      <td><span title="merged at x"><a href="/odoo/odoo/pull/1">#1</a></span></td>
+                      <td></td></tr>
+                    <tr><td>master</td>
+                      <td><span title="{fp_status}"><a href="/odoo/odoo/pull/2">#2</a></span></td>
+                      <td></td></tr>
+                  </tbody>
+                </table>"""
+
+        io = FakeIO(http={"pull/1": (page("opened, is not ready"), None)})
+        svc = services.MergebotService(io, TTLCache(ttl=3600))
+        prs = [{"github": "odoo/odoo", "number": 1}]
+        svc.statuses(prs)
+        io._http["pull/1"] = (page("merged at y"), None)
+        _, _, forward_ports, _ = svc.statuses(prs)
+        self.assertEqual(
+            forward_ports["odoo/odoo#1"][0]["cells"][0]["pulls"][0]["status"], "merged at y"
+        )
+        svc.statuses(prs)
+        self.assertEqual(len(io.http_calls), 2)  # settled: cached from then on
+
     def test_reachable_sibling_keeps_repo_supported(self):
         # one PR 404s but another in the same repo loads → repo is NOT unsupported
         io = FakeIO(

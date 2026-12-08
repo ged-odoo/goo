@@ -2238,6 +2238,14 @@ var PullRequest = {
 var PRS_CACHE_KEY = "oo-prs-cache";
 var MERGEBOT_CACHE_KEY = "oo-mergebot-cache";
 var WORKSPACE_REFRESH_TTL = 10 * 60 * 1e3;
+function forwardPortsSettled(rows, github) {
+  for (const row of rows || []) {
+    const pulls = (row.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github);
+    if (pulls.some((p) => /^closed\b/i.test(p.status || ""))) return true;
+    if (!pulls.length || !pulls.every((p) => /^merged\b/i.test(p.status || ""))) return false;
+  }
+  return true;
+}
 var CodePlugin = class extends Plugin {
   static sequence = 3;
   config = usePlugin(ConfigPlugin);
@@ -2325,7 +2333,8 @@ var CodePlugin = class extends Plugin {
   }
   // mergebot state for the given PRs. Only fetch what we don't already hold, or
   // only hold from the cache and haven't re-asked this session (a merged PR's is
-  // final: kept as cached), and isn't already in flight — that dedup is what stops
+  // final once its forward-port chain is: kept as cached), and isn't already in
+  // flight — that dedup is what stops
   // the screens' load effects (which re-run when the signal updates) from looping.
   // An armed one-shot refresh widens the batch to the given PRs in scope (held ones
   // included) and asks the server to re-scrape; the held badges stay visible and
@@ -2340,7 +2349,8 @@ var CodePlugin = class extends Plugin {
       const k = `${p.github}#${p.number}`;
       if (this.store.mbPending.has(k)) return false;
       if (inScope(k) || !(k in have) || !(k in forwardPorts)) return true;
-      return !this._mbAsked.has(k) && have[k] !== "merged";
+      if (this._mbAsked.has(k)) return false;
+      return have[k] !== "merged" || !forwardPortsSettled(forwardPorts[k], p.github);
     });
     if (!todo.length) return;
     this._mbRefresh = null;
@@ -12252,8 +12262,9 @@ var ReviewsScreen = class extends Component {
     listed.sort(
       (a, b) => versionRank(a.row.version) - versionRank(b.row.version) || odooRank(a.row.github) - odooRank(b.row.github) || repoOrder(a.row.github) - repoOrder(b.row.github) || a.order - b.order
     );
-    const latest = Math.max(...listed.map((l) => l.order));
-    const isPrevious = (l) => l.order < latest && isMerged(l.row, this.code.mergebot()[l.row.id] || "");
+    const rank = (l) => versionRank(l.row.version);
+    const latest = Math.max(...listed.map(rank).filter((r) => r <= versionRank("master")));
+    const isPrevious = (l) => rank(l) < latest && isMerged(l.row, this.code.mergebot()[l.row.id] || "");
     const previous = listed.filter(isPrevious).length;
     const branch = tracked[0].branch;
     if (!previous || this.expandedTasks().has(branch)) return listed.map((l) => l.row);

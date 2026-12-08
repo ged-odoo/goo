@@ -37,6 +37,23 @@ export interface PrRef {
   number: number;
 }
 
+// whether a merged PR's forward-port chain is done in its repo `github`: every
+// matrix row holds merged pulls of it, up to the end or to a closed one (which
+// stops the chain) — until then fw-bot keeps adding to it
+export function forwardPortsSettled(
+  rows: ForwardPortRow[] | null | undefined,
+  github: string,
+): boolean {
+  for (const row of rows || []) {
+    const pulls = (row.cells || [])
+      .flatMap((c) => c.pulls || [])
+      .filter((p) => p.github === github);
+    if (pulls.some((p) => /^closed\b/i.test(p.status || ""))) return true;
+    if (!pulls.length || !pulls.every((p) => /^merged\b/i.test(p.status || ""))) return false;
+  }
+  return true;
+}
+
 // a one-shot refresh scope: null = none armed, true = everything, a Set = those keys
 type RefreshScope = null | true | Set<string>;
 
@@ -229,7 +246,8 @@ export class CodePlugin extends Plugin {
 
   // mergebot state for the given PRs. Only fetch what we don't already hold, or
   // only hold from the cache and haven't re-asked this session (a merged PR's is
-  // final: kept as cached), and isn't already in flight — that dedup is what stops
+  // final once its forward-port chain is: kept as cached), and isn't already in
+  // flight — that dedup is what stops
   // the screens' load effects (which re-run when the signal updates) from looping.
   // An armed one-shot refresh widens the batch to the given PRs in scope (held ones
   // included) and asks the server to re-scrape; the held badges stay visible and
@@ -244,7 +262,8 @@ export class CodePlugin extends Plugin {
       const k = `${p.github}#${p.number}`;
       if (this.store.mbPending.has(k)) return false;
       if (inScope(k) || !(k in have) || !(k in forwardPorts)) return true;
-      return !this._mbAsked.has(k) && have[k] !== "merged";
+      if (this._mbAsked.has(k)) return false;
+      return have[k] !== "merged" || !forwardPortsSettled(forwardPorts[k], p.github);
     });
     if (!todo.length) return;
     this._mbRefresh = null; // consumed by this batch — dedup resumes when it lands

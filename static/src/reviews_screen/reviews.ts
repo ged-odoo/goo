@@ -341,9 +341,13 @@ export class ReviewsScreen extends Component {
         repoOrder(a.row.github) - repoOrder(b.row.github) ||
         a.order - b.order,
     );
-    const latest = Math.max(...listed.map((l) => l.order));
+    // the latest known Odoo version (master included), not a matrix position:
+    // linked chains can start at different versions
+    // (an unknown or non-Odoo version ranks above it: never folded)
+    const rank = (l: { row: ReviewRow }) => versionRank(l.row.version);
+    const latest = Math.max(...listed.map(rank).filter((r) => r <= versionRank("master")));
     const isPrevious = (l: { row: ReviewRow; order: number }) =>
-      l.order < latest && isMerged(l.row, this.code.mergebot()[l.row.id] || "");
+      rank(l) < latest && isMerged(l.row, this.code.mergebot()[l.row.id] || "");
     const previous = listed.filter(isPrevious).length;
     const branch = tracked[0].branch;
     if (!previous || this.expandedTasks().has(branch)) return listed.map((l) => l.row);
