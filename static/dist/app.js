@@ -12009,12 +12009,20 @@ var StatusCell = class extends Component {
 
 // static/src/reviews_screen/reviews.ts
 var REQUEST_QUERY_KEY = "goo-review-requests-query";
+var REQUESTED_FOLDED_KEY = "goo-review-requests-folded";
 var DEFAULT_REQUEST_QUERY = "review-requested:@me state:open archived:false label:framework-js-review";
 function readRequestQuery() {
   try {
     return localStorage.getItem(REQUEST_QUERY_KEY) || DEFAULT_REQUEST_QUERY;
   } catch {
     return DEFAULT_REQUEST_QUERY;
+  }
+}
+function readRequestedFolded() {
+  try {
+    return localStorage.getItem(REQUESTED_FOLDED_KEY) === "1";
+  } catch {
+    return false;
   }
 }
 function parsePrRef(text) {
@@ -12072,7 +12080,9 @@ var ReviewsScreen = class extends Component {
         </t>
       </Panel>
       <div t-if="this.config.config.review_requests" class="rq-bar">
-        <b>Requested of you</b>
+        <button class="rl-caret" t-att-class="{collapsed: this.requestedFolded()}"
+                t-att-title="this.requestedFolded() ? 'expand' : 'collapse'"
+                t-on-click="() => this.toggleRequestedFolded()"/>
         <span class="sub" t-out="this.requestedCount"/>
         <input class="rq-query" type="text" t-att-value="this.requestQuery()" spellcheck="false"
                title="GitHub PR search"
@@ -12143,6 +12153,8 @@ var ReviewsScreen = class extends Component {
   loads = signal(0);
   // the screen's data loads in flight (spins + disables Refresh)
   _inFlight = 0;
+  requestedFolded = signal(readRequestedFolded());
+  // true hides the requested list under the bar
   // the requested PRs the External checkbox lets through
   visibleRequested = computed(
     () => this.reviews.requested().filter((p) => this.showExternal() || !p.external)
@@ -12462,7 +12474,15 @@ var ReviewsScreen = class extends Component {
     return this.reviews.requested().some((p) => p.id === row.id);
   }
   get showRequested() {
-    return this.config.config.review_requests && this.visibleRequested().length > 0;
+    return this.config.config.review_requests && !this.requestedFolded() && this.visibleRequested().length > 0;
+  }
+  toggleRequestedFolded() {
+    const folded = !this.requestedFolded();
+    this.requestedFolded.set(folded);
+    try {
+      localStorage.setItem(REQUESTED_FOLDED_KEY, folded ? "1" : "0");
+    } catch {
+    }
   }
   _requestCell = (pr) => ({
     pr,
