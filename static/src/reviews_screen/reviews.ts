@@ -29,7 +29,6 @@ import {
   createWorkspaceFromPRs,
   runClaudeReview,
   syncReviewWorktree,
-  REVIEW_CATEGORY,
 } from "../workspaces_screen/dialogs.ts";
 import type { ReviewRow } from "./cells.ts";
 import type { RequestedPr } from "./reviews_plugin.ts";
@@ -790,15 +789,12 @@ export class ReviewsScreen extends Component {
       .filter((t): t is RepoTarget => !!(t.repo && t.repo.path));
   }
 
-  // the review workspace already tracking this task's branch, if any — a plain
-  // synchronous lookup (no priming/network) so the group-header button can color
-  // itself "ready" without an N-groups history fetch on every render.
+  // the workspace already on this task's branch (a review one, or any other the
+  // review reuses as is), if any — a plain synchronous lookup (no priming/network)
+  // so the group-header button can color itself "ready" without an N-groups
+  // history fetch on every render.
   reviewWorkspaceFor(branch: string | undefined): WorkspaceConfig | null {
-    return (
-      (this.config.config.workspaces || []).find(
-        (w) => w.category === REVIEW_CATEGORY && w.name === branch,
-      ) || null
-    );
+    return (this.config.config.workspaces || []).find((w) => w.name === branch) || null;
   }
 
   // "none" (nothing started yet — clicking starts one) | "running" (Claude is

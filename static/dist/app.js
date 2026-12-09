@@ -11624,8 +11624,7 @@ var REVIEW_CATEGORY = "review";
 async function createReviewWorkspace(plugins, targets) {
   const { config } = plugins;
   if (!targets.length) return null;
-  const findExisting = (name2) => (config.config.workspaces || []).find((w) => w.category === REVIEW_CATEGORY && w.name === name2);
-  const findExistingAny = (name2) => (config.config.workspaces || []).find((w) => w.name === name2);
+  const findExisting = (name2) => (config.config.workspaces || []).find((w) => w.name === name2);
   try {
     const head = await postJSON("/api/prs/head", {
       repo: targets[0].pull.github,
@@ -11638,6 +11637,8 @@ async function createReviewWorkspace(plugins, targets) {
   const got = await resolvePrBranches(plugins, targets);
   if (!got) return null;
   const name = got[0].branch;
+  const existing = findExisting(name);
+  if (existing) return existing.id;
   if (!(config.config.workspace_categories || []).some((c) => c.id === REVIEW_CATEGORY)) {
     config.updateConfig({
       workspace_categories: [
@@ -11645,12 +11646,6 @@ async function createReviewWorkspace(plugins, targets) {
         { id: REVIEW_CATEGORY }
       ]
     });
-  }
-  const existing = findExistingAny(name);
-  if (existing) {
-    if (existing.category !== REVIEW_CATEGORY)
-      config.workspace(existing.id)?.setCategory(REVIEW_CATEGORY);
-    return existing.id;
   }
   const checkouts = got.map((g) => ({ repo: g.repo.id, branch: g.branch }));
   const forkRepos = /* @__PURE__ */ new Set();
@@ -12627,13 +12622,12 @@ var ReviewsScreen = class extends Component {
       pull: { github: row.github, number: row.number }
     })).filter((t2) => !!(t2.repo && t2.repo.path));
   }
-  // the review workspace already tracking this task's branch, if any — a plain
-  // synchronous lookup (no priming/network) so the group-header button can color
-  // itself "ready" without an N-groups history fetch on every render.
+  // the workspace already on this task's branch (a review one, or any other the
+  // review reuses as is), if any — a plain synchronous lookup (no priming/network)
+  // so the group-header button can color itself "ready" without an N-groups
+  // history fetch on every render.
   reviewWorkspaceFor(branch) {
-    return (this.config.config.workspaces || []).find(
-      (w) => w.category === REVIEW_CATEGORY && w.name === branch
-    ) || null;
+    return (this.config.config.workspaces || []).find((w) => w.name === branch) || null;
   }
   // "none" (nothing started yet — clicking starts one) | "running" (Claude is
   // actively working) | "done" (a review is available to read). Reflects

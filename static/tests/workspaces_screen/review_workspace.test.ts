@@ -140,7 +140,7 @@ describe("Review workspace — creation", () => {
     ]);
   });
 
-  it("reuses a workspace already on the task's branch, filing it under review", async () => {
+  it("reuses a workspace already on the task's branch, keeping its category", async () => {
     await mountReviews({
       workspaces: [
         workspace({
@@ -154,9 +154,10 @@ describe("Review workspace — creation", () => {
     await review();
     expect(app.callsTo("/api/workspace/create")).toEqual([]);
     expect(app.callsTo("/api/workspace/claude")[0].body).toMatchObject({ workspace: "mine" });
-    await savedConfig((c) =>
-      expect(c.workspaces.find((w) => w.id === "mine")!.category).toBe("review"),
-    );
+    for (const post of app.callsTo("/api/config").filter((c) => c.method === "POST")) {
+      const { config } = post.body as { config: Config };
+      expect(config.workspaces.find((w) => w.id === "mine")!.category).toBe("dev");
+    }
   });
 
   it("a PR head that can't be fetched is reported and no workspace is created", async () => {
