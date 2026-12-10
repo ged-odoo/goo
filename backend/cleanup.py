@@ -34,10 +34,10 @@ import time
 from typing import Any
 
 from . import effects
+from .logfile import LOG_DIR
 from .server import CLAUDE, CONFIG, GIT, GITHUB, MERGEBOT
 
-STATE_DIR = os.path.expanduser("~/.local/state/goo")
-LOG_PATH = os.path.join(STATE_DIR, "cleanup.log")
+LOG_PATH = os.path.join(LOG_DIR, "cleanup.log")
 DAY = 86400
 
 log = logging.getLogger("goo.cleanup")
@@ -46,7 +46,7 @@ log = logging.getLogger("goo.cleanup")
 def _setup_logging() -> None:
     if log.handlers:  # loop() calls run() repeatedly — only wire handlers once
         return
-    os.makedirs(STATE_DIR, exist_ok=True)
+    os.makedirs(LOG_DIR, exist_ok=True)
     log.setLevel(logging.INFO)
     stream = logging.StreamHandler(sys.stdout)
     stream.setFormatter(logging.Formatter("%(message)s"))

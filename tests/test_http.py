@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 
-from backend import effects, server, services
+from backend import effects, logfile, server, services
 
 
 class _FakeDatabase:
@@ -676,6 +676,9 @@ class MainTest(ServerTestCase):
             p = mock.patch.object(obj, attr, getattr(obj, attr))
             p.start()
             self.addCleanup(p.stop)
+        p = mock.patch.object(logfile, "LOG_PATH", os.path.join(self.tmp, "goo.log"))
+        p.start()
+        self.addCleanup(p.stop)
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
@@ -735,6 +738,8 @@ class MainTest(ServerTestCase):
             rc, _err, _ = self._main(config={}, port=self.port)
         self.assertEqual(rc, 1)
         self.assertIn(f"cannot bind 127.0.0.1:{self.port}", out.getvalue())
+        with open(logfile.LOG_PATH) as f:
+            self.assertIn(f"cannot bind 127.0.0.1:{self.port}", f.read())
 
 
 class WebsocketEndpointsTest(ServerTestCase):

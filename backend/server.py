@@ -40,7 +40,7 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from . import effects, services
+from . import effects, logfile, services
 from .cache import TTLCache
 from .claude import ClaudeManager
 from .effects import TAG
@@ -2742,6 +2742,8 @@ def main() -> int:
 
     if args.test_tags:
         return run_cli_test(args.test_tags)
+
+    logfile.tee_output()
 
     try:
         httpd = Server((HOST, PORT), Handler)

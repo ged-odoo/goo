@@ -18,10 +18,10 @@ _state_dir = tempfile.TemporaryDirectory()
 
 
 def setUpModule():
-    # run() logs to ~/.local/state/goo/cleanup.log: keep the fixtures' fake
+    # run() logs to .logs/cleanup.log: keep the fixtures' fake
     # "deleting …" lines out of the user's real cleanup log
     patches = [
-        unittest.mock.patch.object(cleanup, "STATE_DIR", _state_dir.name),
+        unittest.mock.patch.object(cleanup, "LOG_DIR", _state_dir.name),
         unittest.mock.patch.object(
             cleanup, "LOG_PATH", os.path.join(_state_dir.name, "cleanup.log")
         ),

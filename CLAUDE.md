@@ -38,6 +38,9 @@ watch` rebuilds on change. Rebuild + commit `static/dist/app.js` whenever you ed
     checkout live). `update.py` — the goo self-update git probes. `claude.py` — the
     Claude chat (`ClaudeManager`) and its persisted reviews. The process subsystem
     owns its own inherent process side-effects. New modules never import `server`.
+  - `logfile.py` — tees the server's stdout/stderr into `.logs/goo.log` (git-ignored,
+    rotated past 5 MB to `goo.log.1`; `cleanup.log` lives there too), set up by `main()`
+    once the CLI modes are ruled out. Read it to debug a running goo.
   - `effects.py` — the IO seam: the one place raw subprocess / network / filesystem
     happen (`run`, `http_get`, `read_text`/`list_dir`/`read_json_file`/…,
     `log_request`). Fake this in tests.
