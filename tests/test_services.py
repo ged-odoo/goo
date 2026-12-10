@@ -1377,9 +1377,21 @@ class GitHubServiceTest(unittest.TestCase):
                 "--repo",
                 "odoo/odoo",
                 "--json",
-                "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup",
+                "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,mergeable",
             ],
         )
+
+    def test_pr_infos_flags_conflicting_prs(self):
+        for mergeable, conflicting in (
+            ("CONFLICTING", True),
+            ("MERGEABLE", False),
+            ("UNKNOWN", False),
+        ):
+            payload = f'{{"number": 1, "title": "t", "state": "OPEN", "mergeable": "{mergeable}"}}'
+            io = FakeIO(run_result=completed(stdout=payload))
+            svc = services.GitHubService(io, TTLCache(ttl=0))
+            pr = svc.pr_infos([{"github": "odoo/odoo", "number": 1}])[0]
+            self.assertEqual(pr["conflicting"], conflicting)
 
     def test_pr_infos_external_only_for_non_members(self):
         payload = '{"number": 1, "title": "t", "url": "u", "state": "OPEN", "isDraft": false}'

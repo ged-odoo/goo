@@ -27,6 +27,7 @@ import { RecordList, recordset } from "../core/recordset.ts";
 import {
   createReviewWorkspace,
   createWorkspaceFromPRs,
+  runClaudeRebase,
   runClaudeReview,
   syncReviewWorktree,
   REVIEW_CATEGORY,
@@ -243,6 +244,7 @@ export class ReviewsScreen extends Component {
         url: info?.url || `https://github.com/${t.github}/pull/${t.number}`,
         state: info?.state || "",
         draft: info?.draft || false,
+        conflicting: !!info?.conflicting,
         external: !!info?.external,
         loaded: !!info,
         reviewStatus: reviewStatus[t.id],
@@ -292,7 +294,13 @@ export class ReviewsScreen extends Component {
       const key = `${row.github}#${row.number}`;
       if (!isMerged(row, this.code.mergebot()[key] || "")) continue;
       (this.code.mbForwardPorts()[key] || []).forEach((fp, i) => {
-        const base = { ...row, version: fp.branch, forwardPort: true, important: false };
+        const base = {
+          ...row,
+          version: fp.branch,
+          forwardPort: true,
+          conflicting: false,
+          important: false,
+        };
         for (const pull of forwardPortPulls(fp, row.github)) {
           const id = `${pull.github}#${pull.number}`;
           const known = byId.get(id);
@@ -363,6 +371,7 @@ export class ReviewsScreen extends Component {
       url: "",
       state: "",
       draft: false,
+      conflicting: false,
       external: false,
       loaded: false,
       reviewStatus: undefined,
@@ -1029,7 +1038,8 @@ export class ReviewsScreen extends Component {
 
   // a row's menu: Create workspace (a forward port's spans every repo's PR of its
   // version), the PR on GitHub / mergebot / runbot, and a forward port's Send r+
-  // while it's open and mergebot has no r+ for it yet.
+  // while it's open and mergebot has no r+ for it yet, and Rebase while GitHub
+  // says an open tracked PR conflicts with its base.
   // Untracking is the task's (group header's) menu.
   openRowMenu(ev: MouseEvent, row: ReviewRow): void {
     const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect(); // the row's kebab
@@ -1061,9 +1071,59 @@ export class ReviewsScreen extends Component {
         title: "post '@robodoo r+' on this PR to approve it for merge",
         onClick: () => this.code.postRPlus(row.github, row.number),
       });
+    if (row.conflicting && row.state === "open" && !row.forwardPort)
+      actions.push({
+        label: "Rebase",
+        title: "have Claude (Haiku) rebase this PR's branch locally onto its target branch",
+        onClick: () => this.rebaseRow(row),
+      });
     appBus.dispatchEvent(
       new CustomEvent<ActionMenuDetail>("action-menu", { detail: { rect, actions } }),
     );
+  }
+
+  // the row menu's "Rebase": in the task's review workspace (created if needed),
+  // have Claude rebase the row's branch onto its target branch, then land on that
+  // workspace's Claude tab to follow it
+  async rebaseRow(row: ReviewRow): Promise<void> {
+    const repo = this._repoFor(row.github);
+    if (!repo?.path) {
+      await this.dialogs.open({
+        title: "Rebase",
+        message: `${row.github} isn't a configured repo with a local checkout.`,
+        okLabel: "OK",
+        cancelLabel: null,
+      });
+      return;
+    }
+    const wsId =
+      this.reviewWorkspaceFor(row.branch)?.id ||
+      (await createReviewWorkspace(
+        this._dialogPlugins(),
+        this._targetsFor(this.allRows().filter((r) => r.branch === row.branch)),
+      ));
+    const ws = wsId && (this.config.config.workspaces || []).find((w) => w.id === wsId);
+    if (!ws) return;
+    if (this.claude.running(ws.id)) {
+      await this.dialogs.open({
+        title: "Rebase",
+        message: "Claude is already busy in this task's workspace — retry once it's done.",
+        okLabel: "OK",
+        cancelLabel: null,
+      });
+      return;
+    }
+    await this.claude.prime(ws.id);
+    await runClaudeRebase(this._dialogPlugins(), ws, {
+      github: row.github,
+      number: row.number,
+      head: row.head,
+      version: row.version,
+      repo: repo.id,
+    });
+    this.wt.selectOnOpen(ws.id);
+    this.wt.requestedPane.set("claude");
+    this.router.go("workspaces");
   }
 
   // a forward port's workspace spans every repo's PR of its task and version

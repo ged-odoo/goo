@@ -333,7 +333,7 @@ class GitHubService:
                     "--repo",
                     gh_repo,
                     "--json",
-                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup",
+                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,mergeable",
                 ],
                 timeout=30,
             )
@@ -354,6 +354,7 @@ class GitHubService:
                 relation="tracked",
                 base=pr.get("baseRefName", ""),
                 head_repo=_head_repo(pr),
+                conflicting=pr.get("mergeable") == "CONFLICTING",
                 draft=pr.get("isDraft", False),
                 created_at=pr.get("createdAt", ""),
                 updated_at=pr.get("updatedAt", ""),

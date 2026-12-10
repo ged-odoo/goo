@@ -9957,8 +9957,9 @@ var ClaudePlugin = class extends Plugin {
   // other repos added as extra allowed dirs. `review: true` (a review run — see
   // dialogs.ts's runClaudeReview) tells the backend to save this turn's reply to
   // disk on completion, so it survives a goo restart (an ordinary chat turn stays
-  // in-memory only, as before).
-  async send(tgt, prompt, { review = false } = {}) {
+  // in-memory only, as before). `model` overrides the model dropdown's choice for
+  // this turn only.
+  async send(tgt, prompt, { review = false, model } = {}) {
     const text = (prompt || "").trim();
     if (!text || this.running(tgt.id)) return;
     const dirs = this._dirsFor(tgt);
@@ -9972,7 +9973,7 @@ var ClaudePlugin = class extends Plugin {
         prompt: text,
         cwd: dirs.cwd,
         addDirs: dirs.addDirs,
-        model: this.model() || void 0,
+        model: model || this.model() || void 0,
         review
       });
     } catch (e) {
@@ -11692,6 +11693,15 @@ ${template}
 ${REVIEW_SCORE_INSTRUCTION}`.replaceAll("{{branch}}", ws.name).replaceAll("{{repos}}", repos);
   return plugins.claude.send(ws, prompt, { review: true });
 }
+var REBASE_MODEL = "haiku";
+async function runClaudeRebase(plugins, ws, pr) {
+  const prompt = `Rebase the local branch "${pr.head}" (pull request ${pr.github}#${pr.number}, checked out in this workspace's ${pr.repo} checkout) onto the latest "${pr.version}" of ${pr.github}.
+- Find the remote pointing at github.com/${pr.github} with "git remote -v" (it isn't necessarily named "origin"), fetch "${pr.version}" from it, and rebase onto <that remote>/${pr.version}.
+- Resolve every conflict keeping the pull request's intent while adapting it to the upstream changes; if a conflict can't be resolved with confidence, run "git rebase --abort" and explain why.
+- Never push, and never run any command that changes anything on GitHub.
+Finish with a short summary: which commits conflicted, how each conflict was resolved, and the resulting "git log --oneline" of the branch's own commits.`;
+  return plugins.claude.send(ws, prompt, { model: REBASE_MODEL });
+}
 async function adoptCurrentCheckout(plugins) {
   const { config, dialogs, code, eventLog, wt, server } = plugins;
   const fail = (message) => dialogs.open({ title: "Adopt current checkout", message, okLabel: "OK", cancelLabel: null });
@@ -12177,6 +12187,7 @@ var ReviewsScreen = class extends Component {
         url: info?.url || `https://github.com/${t2.github}/pull/${t2.number}`,
         state: info?.state || "",
         draft: info?.draft || false,
+        conflicting: !!info?.conflicting,
         external: !!info?.external,
         loaded: !!info,
         reviewStatus: reviewStatus[t2.id],
@@ -12218,7 +12229,13 @@ var ReviewsScreen = class extends Component {
       const key = `${row.github}#${row.number}`;
       if (!isMerged(row, this.code.mergebot()[key] || "")) continue;
       (this.code.mbForwardPorts()[key] || []).forEach((fp, i) => {
-        const base = { ...row, version: fp.branch, forwardPort: true, important: false };
+        const base = {
+          ...row,
+          version: fp.branch,
+          forwardPort: true,
+          conflicting: false,
+          important: false
+        };
         for (const pull of forwardPortPulls(fp, row.github)) {
           const id = `${pull.github}#${pull.number}`;
           const known = byId.get(id);
@@ -12280,6 +12297,7 @@ var ReviewsScreen = class extends Component {
       url: "",
       state: "",
       draft: false,
+      conflicting: false,
       external: false,
       loaded: false,
       reviewStatus: void 0,
@@ -12842,7 +12860,8 @@ var ReviewsScreen = class extends Component {
   }
   // a row's menu: Create workspace (a forward port's spans every repo's PR of its
   // version), the PR on GitHub / mergebot / runbot, and a forward port's Send r+
-  // while it's open and mergebot has no r+ for it yet.
+  // while it's open and mergebot has no r+ for it yet, and Rebase while GitHub
+  // says an open tracked PR conflicts with its base.
   // Untracking is the task's (group header's) menu.
   openRowMenu(ev, row) {
     const rect = ev.currentTarget.getBoundingClientRect();
@@ -12869,9 +12888,56 @@ var ReviewsScreen = class extends Component {
         title: "post '@robodoo r+' on this PR to approve it for merge",
         onClick: () => this.code.postRPlus(row.github, row.number)
       });
+    if (row.conflicting && row.state === "open" && !row.forwardPort)
+      actions.push({
+        label: "Rebase",
+        title: "have Claude (Haiku) rebase this PR's branch locally onto its target branch",
+        onClick: () => this.rebaseRow(row)
+      });
     appBus.dispatchEvent(
       new CustomEvent("action-menu", { detail: { rect, actions } })
     );
+  }
+  // the row menu's "Rebase": in the task's review workspace (created if needed),
+  // have Claude rebase the row's branch onto its target branch, then land on that
+  // workspace's Claude tab to follow it
+  async rebaseRow(row) {
+    const repo = this._repoFor(row.github);
+    if (!repo?.path) {
+      await this.dialogs.open({
+        title: "Rebase",
+        message: `${row.github} isn't a configured repo with a local checkout.`,
+        okLabel: "OK",
+        cancelLabel: null
+      });
+      return;
+    }
+    const wsId = this.reviewWorkspaceFor(row.branch)?.id || await createReviewWorkspace(
+      this._dialogPlugins(),
+      this._targetsFor(this.allRows().filter((r) => r.branch === row.branch))
+    );
+    const ws = wsId && (this.config.config.workspaces || []).find((w) => w.id === wsId);
+    if (!ws) return;
+    if (this.claude.running(ws.id)) {
+      await this.dialogs.open({
+        title: "Rebase",
+        message: "Claude is already busy in this task's workspace \u2014 retry once it's done.",
+        okLabel: "OK",
+        cancelLabel: null
+      });
+      return;
+    }
+    await this.claude.prime(ws.id);
+    await runClaudeRebase(this._dialogPlugins(), ws, {
+      github: row.github,
+      number: row.number,
+      head: row.head,
+      version: row.version,
+      repo: repo.id
+    });
+    this.wt.selectOnOpen(ws.id);
+    this.wt.requestedPane.set("claude");
+    this.router.go("workspaces");
   }
   // a forward port's workspace spans every repo's PR of its task and version
   createForwardPortWorkspace(row) {

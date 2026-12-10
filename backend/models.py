@@ -59,6 +59,7 @@ class PullRequest:
     external: bool = False  # authored by someone outside the repo's org (tracked PRs only)
     base: str = ""  # the target branch, e.g. "saas-19.2" (tracked PRs only)
     head_repo: str = ""  # the "owner/name" repo `branch` lives in (tracked PRs only)
+    conflicting: bool = False  # GitHub says it conflicts with its base (tracked PRs only)
 
 
 # ─────────────────────────── Runtime snapshots ───────────────────────────────

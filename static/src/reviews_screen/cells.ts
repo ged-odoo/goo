@@ -32,6 +32,7 @@ export interface ReviewRow {
   url: string;
   state: string; // GitHub's: open | closed | merged ("" until loaded)
   draft: boolean;
+  conflicting: boolean; // GitHub says the PR conflicts with its base
   external: boolean; // authored by someone outside the repo's org
   loaded: boolean;
   reviewStatus: ReviewStatus | undefined;

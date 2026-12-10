@@ -37,6 +37,7 @@ export interface PullRequestWire {
   external?: boolean; // tracked PRs: authored by someone outside the repo's org
   base?: string; // tracked PRs: the target branch
   head_repo?: string; // tracked PRs: the "owner/name" repo the head branch lives in
+  conflicting?: boolean; // tracked PRs: GitHub says it conflicts with its base
 }
 
 // the normalized client-side PR (PullRequest.from)

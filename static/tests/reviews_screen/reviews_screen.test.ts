@@ -946,6 +946,36 @@ describe("Reviews screen — row menus", () => {
     expect(app.callsTo("/api/prs/r-plus")[0].body).toEqual({ repo: "odoo/odoo", number: 30 });
   });
 
+  it("offers Rebase on a conflicting PR, run by Haiku in the task's review workspace", async () => {
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => {
+          const asked = (body as { prs: PrRef[] }).prs.map((p) => `${p.github}#${p.number}`);
+          return {
+            prs: PR_INFO.prs
+              .map((pr) => ({ ...pr, conflicting: pr.github === "odoo/odoo" && pr.number === 1 }))
+              .filter((pr) => asked.includes(`${pr.github}#${pr.number}`)),
+          };
+        },
+        "/api/workspace/claude": { ok: true },
+      },
+      WITH_WS,
+    );
+    const [community, enterprise] = groupRows("18.0-task-x");
+    await click(kebab(enterprise));
+    expect(menuItems()).not.toContain("Rebase");
+    await click(app.root.querySelector<HTMLElement>("h1")!);
+    await click(kebab(community));
+    expect(menuItems()).toContain("Rebase");
+    await clickMenu("Rebase");
+    const [send] = app.callsTo("/api/workspace/claude");
+    expect(send.body).toMatchObject({ workspace: "rw1", model: "haiku", review: false });
+    expect((send.body as { prompt: string }).prompt).toContain(
+      'Rebase the local branch "18.0-task-x" (pull request odoo/odoo#1',
+    );
+    expect(location.hash).toBe("#workspaces");
+  });
+
   it("lists each repo's forward ports of a multi-repo task, by version then repo", async () => {
     const pull = (github: string, number: number) => ({
       github,

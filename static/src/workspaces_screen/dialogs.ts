@@ -1027,6 +1027,25 @@ export async function runClaudeReview(
   return plugins.claude.send(ws, prompt, { review: true });
 }
 
+// the model a rebase runs on: a mechanical task, not worth a strong model
+const REBASE_MODEL = "haiku";
+
+// Ask Claude, on a weaker model (REBASE_MODEL), to rebase one PR's branch in an
+// already-resolved review workspace onto the latest head of its target branch,
+// resolving the conflicts GitHub reports for it. Local only: it never pushes.
+export async function runClaudeRebase(
+  plugins: { claude: PluginInstance<typeof ClaudePlugin> },
+  ws: WorkspaceLike,
+  pr: { github: string; number: number; head: string; version: string; repo: string },
+): Promise<void> {
+  const prompt = `Rebase the local branch "${pr.head}" (pull request ${pr.github}#${pr.number}, checked out in this workspace's ${pr.repo} checkout) onto the latest "${pr.version}" of ${pr.github}.
+- Find the remote pointing at github.com/${pr.github} with "git remote -v" (it isn't necessarily named "origin"), fetch "${pr.version}" from it, and rebase onto <that remote>/${pr.version}.
+- Resolve every conflict keeping the pull request's intent while adapting it to the upstream changes; if a conflict can't be resolved with confidence, run "git rebase --abort" and explain why.
+- Never push, and never run any command that changes anything on GitHub.
+Finish with a short summary: which commits conflicted, how each conflict was resolved, and the resulting "git log --oneline" of the branch's own commits.`;
+  return plugins.claude.send(ws, prompt, { model: REBASE_MODEL });
+}
+
 // Adopt the current checkout: turn whatever is checked out in the main server
 // repos (community/enterprise — the ones a workspace may launch) into a
 // main-located workspace, one click, no form. The checkout already matches by
