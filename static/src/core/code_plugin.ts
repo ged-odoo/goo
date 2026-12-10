@@ -789,11 +789,14 @@ export class CodePlugin extends Plugin {
     );
   }
 
+  // post "@robodoo r+" on a PR, then refresh its mergebot status
   async postRPlus(github: string, number: number): Promise<boolean> {
     this.eventLog.add(`posting @robodoo r+ on PR #${number} (${github})`);
     try {
       await postJSON("/api/prs/r-plus", { repo: github, number });
       this.eventLog.add(`posted @robodoo r+ on PR #${number} (${github})`);
+      // re-scrape the PR's mergebot state + forward ports, so its badge shows the r+
+      await this.refreshStatuses(null, [{ github, number }]);
       return true;
     } catch (e) {
       this.eventLog.add(

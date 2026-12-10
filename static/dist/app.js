@@ -2746,11 +2746,13 @@ var CodePlugin = class extends Plugin {
   pullRequestUrl(github, number) {
     return this.config.repoByGithub(github)?.pullRequestUrl(number) ?? repoUrls.pullRequest(github, number);
   }
+  // post "@robodoo r+" on a PR, then refresh its mergebot status
   async postRPlus(github, number) {
     this.eventLog.add(`posting @robodoo r+ on PR #${number} (${github})`);
     try {
       await postJSON("/api/prs/r-plus", { repo: github, number });
       this.eventLog.add(`posted @robodoo r+ on PR #${number} (${github})`);
+      await this.refreshStatuses(null, [{ github, number }]);
       return true;
     } catch (e) {
       this.eventLog.add(
