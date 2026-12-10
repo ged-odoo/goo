@@ -109,6 +109,11 @@ class GitService:
         r, error = self._git(path, "branch", "--show-current", timeout=10)
         return "" if error or r is None else (r.stdout or "").strip()
 
+    def is_detached(self, path: str) -> bool:
+        """Whether the checkout at <path> has a detached HEAD (False if unreadable)."""
+        r, _ = self._git(path, "symbolic-ref", "-q", "HEAD", timeout=10, quiet=True)
+        return r is not None and r.returncode == 1
+
     def branches(self, repos: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """For each repo {id, path}: the checked-out branch and all local branches
         with their last-commit date, plus dirty / pushed / ahead-behind state and
@@ -312,17 +317,21 @@ class GitService:
         start_point: str | None = None,
         fresh_start: bool = False,
         pull_remote: str | None = "origin",
+        detach: bool = False,
     ) -> tuple[bool, str | None]:
         """Add a git worktree at <worktree_path>, linked to the repo at <main_path>
         (sharing its .git); git creates intermediate dirs. With new_branch, create
         <branch> at <start_point> in the new worktree (git worktree add -b) — the
         usual case, since a branch already checked out in the main tree can't be
-        checked out again elsewhere. Otherwise attach the existing <branch>. Returns
-        (ok, error). Announced as a timed event via notify."""
+        checked out again elsewhere. Otherwise attach the existing <branch>. With
+        detach, no branch is created nor checked out, so <branch> stays free for the
+        other worktrees: HEAD is detached at <start_point> (<branch> then only names
+        what is checked out). Returns (ok, error). Announced as a timed event via
+        notify."""
         if not main_path or not worktree_path or not branch:
             return False, "missing path, worktree path or branch"
-        if new_branch and not start_point:
-            return False, "missing start point for the new branch"
+        if (new_branch or detach) and not start_point:
+            return False, "missing start point"
         p = os.path.expanduser(main_path)
         base = start_point
         if new_branch and fresh_start:
@@ -334,12 +343,14 @@ class GitService:
         eid = uuid.uuid4().hex
         creating = f"creating worktree {branch} ({label})"
         self.notify(creating, event_id=eid, status="start")
-        if new_branch:
+        if detach:
+            args = ["worktree", "add", "--detach", wp, start_point]
+        elif new_branch:
             args = ["worktree", "add", "-b", branch, wp, start_point]
         else:
             args = ["worktree", "add", wp, branch]
         _, error = self._git(p, *args, timeout=120, err="git worktree add failed")
-        if not error and start_point == "FETCH_HEAD":
+        if not error and start_point == "FETCH_HEAD" and not detach:
             # forked from a freshly fetched remote base: FETCH_HEAD isn't a
             # remote-tracking ref, so git sets no upstream and a bare `git pull`
             # fails — track <pull_remote>/<base> so it pulls the base in. Written as
@@ -1355,10 +1366,9 @@ Not listed above? Browse: {doc_browse("reference/backend/testing")}
         branch <branch>. If <branch> is already checked out in a worktree (this
         one or another one entirely — e.g. a regular workspace someone already
         has open on it), git refuses to move the ref ("refusing to fetch into
-        branch ... checked out at ..."); rather than surface that as a failure,
-        detect it and fall back to sync_pr_worktree's safe fetch-into-FETCH_HEAD-
-        and-reset at the worktree path git names in its own error, so the caller
-        still gets an up-to-date checkout. Returns (ok, error, non_ff)."""
+        branch ... checked out at ..."); that checkout is then fast-forwarded to
+        the PR head instead (see _fast_forward_checkout), never reset, since it may
+        hold the user's own work. Returns (ok, error, non_ff)."""
         refspec = f"{'+' if force else ''}refs/pull/{number}/head:{branch}"
         r, error = self._fetch_github(path, github, refspec)
         if error and r is not None:
@@ -1366,16 +1376,46 @@ Not listed above? Browse: {doc_browse("reference/backend/testing")}
                 r"refusing to fetch into branch '[^']*' checked out at '([^']*)'", r.stderr or ""
             )
             if m:
-                ok, sync_error = self.sync_pr_worktree(m.group(1), github, number)
-                return ok, sync_error, False
+                ok, ff_error = self._fast_forward_checkout(m.group(1), github, number, branch)
+                return ok, ff_error, False
         non_ff = bool(error) and r is not None and "non-fast-forward" in (r.stderr or "")
         return error is None, error, non_ff
+
+    def fetch_pr_commit(self, path: str, github: str, number: int) -> tuple[str | None, str | None]:
+        """Fetch PR #<number>'s head commit like fetch_pr_head, without creating or
+        moving any branch. Returns (sha, error)."""
+        _, error = self._fetch_github(path, github, f"refs/pull/{number}/head")
+        if error:
+            return None, error
+        r, error = self._git(path, "rev-parse", "FETCH_HEAD", timeout=10)
+        return (None, error) if error or r is None else (r.stdout.strip(), None)
+
+    def _fast_forward_checkout(
+        self, path: str, github: str, number: int, branch: str
+    ) -> tuple[bool, str | None]:
+        """Bring the checkout at <path>, whose branch <branch> is PR #<number>'s
+        head, up to the PR's current head commit — only when that loses nothing:
+        a clean tree whose HEAD the PR head contains. Otherwise it is left alone
+        and the error says why. Returns (ok, error)."""
+        st = self.io.run(["git", "-C", path, "status", "--porcelain"], timeout=10)
+        if st.stdout.strip():
+            return False, f"{branch} is checked out at {path} with uncommitted changes"
+        _, error = self._fetch_github(path, github, f"refs/pull/{number}/head")
+        if error:
+            return False, error
+        r, _ = self._git(path, "merge-base", "--is-ancestor", "HEAD", "FETCH_HEAD")
+        if r is None or r.returncode != 0:
+            return False, f"{branch} is checked out at {path} with commits not on PR #{number}"
+        _, error = self._git(
+            path, "merge", "--ff-only", "FETCH_HEAD", timeout=60, err="git merge failed"
+        )
+        return error is None, error
 
     def sync_pr_worktree(
         self, path: str, github: str, number: int, repo: str = ""
     ) -> tuple[bool, str | None]:
-        """Bring a worktree checkout whose branch IS the PR's head (a review
-        workspace) up to date with the PR's current head commit. Unlike
+        """Bring a worktree checkout of the PR's head (a review workspace,
+        detached or on the PR's branch) up to the PR's current head commit. Unlike
         fetch_pr_head, this never writes to a branch ref by name — git refuses
         that for a branch checked out in a worktree ("refusing to fetch into
         branch ... checked out at ...") — so it fetches refs/pull/<number>/head

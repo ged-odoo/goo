@@ -24,6 +24,7 @@ import { pushBranchesDialog } from "../core/dialogs.ts";
 import { TerminalDialog } from "../core/terminal.ts";
 import { branchKey } from "../core/models.ts";
 import type { PullRequest } from "../core/models.ts";
+import { DETACHED } from "../core/observed_models.ts";
 import type { ForwardPortPull, ForwardPortRow, RepoState } from "../core/observed_models.ts";
 import { errorMessage, timeAgo } from "../core/utils.ts";
 import { createSubWorkspaceFromForwardPort, findSubWorkspace } from "./dialogs.ts";
@@ -58,6 +59,7 @@ export interface CheckoutRow {
   repo: string;
   branch: string;
   checkedOut: boolean;
+  detached: boolean; // a worktree on a detached HEAD: the row then describes that HEAD
   dirty: boolean;
   missing: boolean;
   remote: boolean;
@@ -139,6 +141,7 @@ export class CodePane extends Component {
               <div class="ws-co-branch-row">
                 <span class="ws-branch ws-co-branch" t-out="r.branch"/>
                 <span t-if="r.checkedOut" class="ws-co-badge">checked out</span>
+                <span t-if="r.detached" class="ws-co-badge" title="checked out without its branch, which stays free for your other checkouts">detached</span>
               </div>
               <div t-if="r.subject" class="ws-commit dim">
                 <t t-out="r.subject"/><t t-if="r.when"> · <t t-out="r.when"/></t>
@@ -364,6 +367,7 @@ export class CodePane extends Component {
     if (r.entry?.error) return r.entry.error;
     if (!r.path) return "no local path configured for this repository";
     if (this.isBaseBranch(r.branch)) return "base branches cannot be pushed";
+    if (r.detached) return "detached checkout: there is no branch to push";
     if (!r.canPush) return "the branch does not exist locally";
     return `push ${r.branch} to the ${r.push_remote} remote`;
   }
@@ -418,6 +422,8 @@ export class CodePane extends Component {
   }
 
   rebaseAllTitle(): string {
+    if (this.checkoutRows.some((r) => r.detached))
+      return "detached checkouts have no branch to rebase";
     if (!this.wsCheckedOut)
       return "this workspace is not active — load it first, so rebasing applies to its branches";
     const repos = this.rebasableRepos;
@@ -560,7 +566,7 @@ export class CodePane extends Component {
     const sequence = ++this._historySequence;
     try {
       const [commits, stuck, clickedDiff] = await Promise.all([
-        this.code.commits(r.path, r.branch, {
+        this.code.commits(r.path, r.detached ? "HEAD" : r.branch, {
           base: r.base,
           pullRemote: r.entry?.pull_remote || "",
           count: 100,
@@ -649,7 +655,8 @@ export class CodePane extends Component {
     const { prIndex, prsIndex } = this.code.groups();
     return (view.checkouts || []).map((c) => {
       const git = isWt ? this.store.worktreeRepoStatus(wsId, c.repo) : gitByRepo?.get(c.repo);
-      const b = (git?.branches || []).find((x) => x.name === c.branch);
+      const detached = isWt && git?.current === DETACHED;
+      const b = (git?.branches || []).find((x) => x.name === (detached ? DETACHED : c.branch));
       const entry = entryByRepo.get(c.repo) || null;
       const checkedOut = !!c.matches;
       return {
@@ -657,7 +664,8 @@ export class CodePane extends Component {
         repo: c.repo,
         branch: c.branch,
         checkedOut,
-        dirty: !!(c.matches && c.dirty),
+        detached,
+        dirty: !!((c.matches || detached) && c.dirty),
         missing: !!git && !b,
         remote: !!(b && b.remote), // the branch has a remote-tracking ref
         synced: !!(b && b.remote && b.synced), // …and the local tip is what's on the remote
@@ -669,13 +677,14 @@ export class CodePane extends Component {
         github: entry?.github || "",
         path: entry?.path || "",
         push_remote: entry?.push_remote || "dev",
-        base: entry?.base || baseBranchOf(c.branch),
+        base: (!detached && entry?.base) || baseBranchOf(c.branch),
         behind: checkedOut ? entry?.behind || 0 : 0,
         ahead: checkedOut ? entry?.ahead || 0 : 0,
         canRebase: checkedOut && !!entry && this.canRebaseRepo(entry),
         // push works on any local branch (explicit refspec) — checkout not required,
         // but base branches are never pushed
-        canPush: !!(b && entry && !entry.error && entry.path) && !this.isBaseBranch(c.branch),
+        canPush:
+          !!(b && !detached && entry && !entry.error && entry.path) && !this.isBaseBranch(c.branch),
         entry, // the rich repo entry (this.repos) the actions menu operates on
       };
     });

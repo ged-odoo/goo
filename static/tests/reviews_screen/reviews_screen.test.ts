@@ -971,7 +971,7 @@ describe("Reviews screen — row menus", () => {
     const [send] = app.callsTo("/api/workspace/claude");
     expect(send.body).toMatchObject({ workspace: "rw1", model: "haiku", review: false });
     expect((send.body as { prompt: string }).prompt).toContain(
-      'Rebase the local branch "18.0-task-x" (pull request odoo/odoo#1',
+      'Rebase the pull request odoo/odoo#1 (branch "18.0-task-x")',
     );
     expect(location.hash).toBe("#workspaces");
   });

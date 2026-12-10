@@ -69,6 +69,9 @@ export interface CreateWorktreeSpec {
   parent?: string;
   createVenv?: boolean;
   forkRepos?: Set<string>; // repo ids to fork fresh (the rest attach an existing branch)
+  // check every repo out detached at its startPointByRepo, without creating or
+  // checking out any branch
+  detach?: boolean;
   select?: boolean;
 }
 
@@ -383,6 +386,7 @@ export class WorkspacePlugin extends Plugin {
     parent = "",
     createVenv = false,
     forkRepos = new Set(),
+    detach = false,
     select = true,
   }: CreateWorktreeSpec): Promise<string | false> {
     if (!checkouts || !checkouts.length)
@@ -429,6 +433,7 @@ export class WorkspacePlugin extends Plugin {
               mainPath: g.pathByRepo[repo] || "",
               pull_remote: g.pullRemoteByRepo[repo],
               worktreePath: `${dir}/${repo}`,
+              ...(detach && { detach }),
             }
           : {
               repo,
@@ -436,6 +441,7 @@ export class WorkspacePlugin extends Plugin {
               mainPath: g.pathByRepo[repo] || "",
               pull_remote: g.pullRemoteByRepo[repo],
               worktreePath: `${dir}/${repo}`,
+              ...(detach && { detach, startPoint: startPointByRepo[repo] }),
             },
       )
       .filter((r) => r.mainPath);

@@ -10,7 +10,8 @@ it by hand is an explicit request.
 Deletes a workspace's worktrees, local branches, database, and filestore once
 every checkout that has a PR shows it merged (skipped entirely if no checkout
 has a PR yet — work in progress), and only if no worktree has uncommitted
-changes. Nothing may be left to do: every forward-port PR of a merged PR must be
+changes. The branch of a detached (review) worktree is kept: it isn't the
+workspace's own. Nothing may be left to do: every forward-port PR of a merged PR must be
 merged too, and every sub-workspace (at any depth) must itself be done and clean —
 otherwise the whole tree is kept. "Merged" checks mergebot's own state first (a mergebot-merged PR
 routinely shows GitHub state "closed", not "merged" — mergebot integrates by
@@ -204,9 +205,14 @@ def _delete(
         if dry_run:
             log.info(f"  [dry-run] would remove worktree + branch: {worktree_path} ({c['branch']})")
             continue
+        # a detached (review) worktree never held the branch: if it exists locally,
+        # it's the user's own
+        detached = GIT.is_detached(worktree_path)
         ok, error = GIT.worktree_remove(main_path, worktree_path, repo=c["repo"])
         if not ok:
             log.info(f"  worktree_remove {worktree_path} failed: {error}")
+        if detached:
+            continue
         # local only, never the remote -- always recoverable there if this
         # cleanup ever gets something wrong
         ok, error, _remote_error = GIT.delete_branch(main_path, c["branch"], delete_remote=False)

@@ -248,6 +248,11 @@ export class ClaudePlugin extends Plugin {
         addDirs: dirs.addDirs,
         model: model || this.model() || undefined,
         review,
+        // the dev context's branch when the checkout itself is detached (a review
+        // worktree — see createReviewWorkspace)
+        branch: (tgt.checkouts || []).find(
+          (c) => c.repo === (this.config.config.main_repo_id || "community"),
+        )?.branch,
       });
     } catch (e) {
       this._append(tgt.id, { role: "error", text: errorMessage(e) });

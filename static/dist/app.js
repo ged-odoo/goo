@@ -1417,6 +1417,7 @@ var ORM = class _ORM {
 };
 
 // static/src/core/observed_models.ts
+var DETACHED = "(detached)";
 var RepoStatus = class extends Model {
   static id = "repostatus";
   // id = repo id ("community")
@@ -1594,6 +1595,16 @@ var StorePlugin = class extends Plugin {
   mergeWorktreeRepoStatus(repos, at) {
     for (const raw of repos) {
       const fetchedAt = raw.fetchedAt ?? at;
+      const branches = [...raw.branches ?? []];
+      if (raw.current === DETACHED)
+        branches.push({
+          name: DETACHED,
+          date: raw.head_date ?? "",
+          subject: raw.head_subject ?? "",
+          sha: raw.head_sha ?? "",
+          remote: false,
+          synced: false
+        });
       const rec = this._live(WorktreeRepoStatus, raw.id);
       if (!rec) {
         this.orm.create(WorktreeRepoStatus, {
@@ -1601,7 +1612,7 @@ var StorePlugin = class extends Plugin {
           current: raw.current ?? "",
           dirty: !!raw.dirty,
           error: raw.error ?? null,
-          branches: raw.branches ?? [],
+          branches,
           pushGithub: raw.push_github ?? null,
           ahead: raw.ahead ?? 0,
           behind: raw.behind ?? 0,
@@ -1611,7 +1622,7 @@ var StorePlugin = class extends Plugin {
         rec.current.set(raw.current ?? "");
         rec.dirty.set(!!raw.dirty);
         rec.error.set(raw.error ?? null);
-        rec.branches.set(raw.branches ?? []);
+        rec.branches.set(branches);
         rec.pushGithub.set(raw.push_github ?? null);
         rec.ahead.set(raw.ahead ?? 0);
         rec.behind.set(raw.behind ?? 0);
@@ -5350,6 +5361,7 @@ var WorkspacePlugin = class extends Plugin {
     parent = "",
     createVenv = false,
     forkRepos = /* @__PURE__ */ new Set(),
+    detach = false,
     select = true
   }) {
     if (!checkouts || !checkouts.length)
@@ -5381,13 +5393,15 @@ var WorkspacePlugin = class extends Plugin {
         startPoint: startPointByRepo[repo],
         mainPath: g.pathByRepo[repo] || "",
         pull_remote: g.pullRemoteByRepo[repo],
-        worktreePath: `${dir}/${repo}`
+        worktreePath: `${dir}/${repo}`,
+        ...detach && { detach }
       } : {
         repo,
         branch,
         mainPath: g.pathByRepo[repo] || "",
         pull_remote: g.pullRemoteByRepo[repo],
-        worktreePath: `${dir}/${repo}`
+        worktreePath: `${dir}/${repo}`,
+        ...detach && { detach, startPoint: startPointByRepo[repo] }
       }
     ).filter((r) => r.mainPath);
     if (!repos.length) return this._error("Create workspace", "no local repos for the checkouts");
@@ -9989,7 +10003,12 @@ var ClaudePlugin = class extends Plugin {
         cwd: dirs.cwd,
         addDirs: dirs.addDirs,
         model: model || this.model() || void 0,
-        review
+        review,
+        // the dev context's branch when the checkout itself is detached (a review
+        // worktree — see createReviewWorkspace)
+        branch: (tgt.checkouts || []).find(
+          (c) => c.repo === (this.config.config.main_repo_id || "community")
+        )?.branch
       });
     } catch (e) {
       this._append(tgt.id, { role: "error", text: errorMessage(e) });
@@ -11551,7 +11570,7 @@ function findSubWorkspace(config, parentWs, row) {
     (w) => w.parent === parentWs.id && (w.checkouts || []).some((c) => isFwOnto(c.branch))
   ) || null;
 }
-async function resolvePrBranches(plugins, targets) {
+async function resolvePrBranches(plugins, targets, { commitOnly = false } = {}) {
   const { code, dialogs, eventLog } = plugins;
   const results = await Promise.all(
     targets.map(async ({ repo, pull }) => {
@@ -11563,15 +11582,17 @@ async function resolvePrBranches(plugins, targets) {
         });
         const branch = head.branch;
         if (!branch) throw new Error("could not resolve the PR's head branch");
-        const r = await fetchPrHead(dialogs, {
-          path: repo.path,
-          github: pull.github,
-          number: pull.number,
-          branch
-        });
-        if (!r.ok) throw new Error(r.error);
+        const pr = { path: repo.path, github: pull.github, number: pull.number };
+        let commit = "";
+        if (commitOnly) {
+          const r = await postJSON("/api/code/remote-branch/fetch-pr-commit", pr);
+          commit = r.sha;
+        } else {
+          const r = await fetchPrHead(dialogs, { ...pr, branch });
+          if (!r.ok) throw new Error(r.error);
+        }
         eventLog.finish(eid, "done");
-        return { repo, branch, ok: true };
+        return { repo, branch, commit, ok: true };
       } catch (e) {
         eventLog.finish(eid, "error");
         return { repo, ok: false, error: errorMessage(e) };
@@ -11587,7 +11608,7 @@ async function resolvePrBranches(plugins, targets) {
   }
   const got = results.filter((r) => r.ok);
   if (!got.length) return null;
-  await code.refreshBranches(new Set(got.map((g) => g.repo.id)));
+  if (!commitOnly) await code.refreshBranches(new Set(got.map((g) => g.repo.id)));
   return got;
 }
 async function createSubWorkspaceFromForwardPort(plugins, parentWs, row) {
@@ -11642,6 +11663,7 @@ async function createReviewWorkspace(plugins, targets) {
   if (!targets.length) return null;
   const findExisting = (name2) => (config.config.workspaces || []).find((w) => w.category === REVIEW_CATEGORY && w.name === name2);
   const findExistingAny = (name2) => (config.config.workspaces || []).find((w) => w.name === name2);
+  let reused = false;
   try {
     const head = await postJSON("/api/prs/head", {
       repo: targets[0].pull.github,
@@ -11649,9 +11671,10 @@ async function createReviewWorkspace(plugins, targets) {
     });
     const existingByHead = head.branch && findExisting(head.branch);
     if (existingByHead) return existingByHead.id;
+    reused = !!head.branch && !!findExistingAny(head.branch);
   } catch {
   }
-  const got = await resolvePrBranches(plugins, targets);
+  const got = await resolvePrBranches(plugins, targets, { commitOnly: !reused });
   if (!got) return null;
   const name = got[0].branch;
   if (!(config.config.workspace_categories || []).some((c) => c.id === REVIEW_CATEGORY)) {
@@ -11670,7 +11693,7 @@ async function createReviewWorkspace(plugins, targets) {
   }
   const checkouts = got.map((g) => ({ repo: g.repo.id, branch: g.branch }));
   const forkRepos = /* @__PURE__ */ new Set();
-  const startPointByRepo = {};
+  const startPointByRepo = Object.fromEntries(got.map((g) => [g.repo.id, g.commit]));
   const mainRepoId = config.config.main_repo_id || "community";
   if (!checkouts.some((c) => c.repo === mainRepoId)) {
     const mainRepo = (config.config.repos || []).find((r) => r.id === mainRepoId && r.path);
@@ -11687,6 +11710,7 @@ async function createReviewWorkspace(plugins, targets) {
     checkouts,
     startPointByRepo,
     forkRepos,
+    detach: true,
     category: REVIEW_CATEGORY,
     select: false
   });
@@ -11710,11 +11734,12 @@ ${REVIEW_SCORE_INSTRUCTION}`.replaceAll("{{branch}}", ws.name).replaceAll("{{rep
 }
 var REBASE_MODEL = "haiku";
 async function runClaudeRebase(plugins, ws, pr) {
-  const prompt = `Rebase the local branch "${pr.head}" (pull request ${pr.github}#${pr.number}, checked out in this workspace's ${pr.repo} checkout) onto the latest "${pr.version}" of ${pr.github}.
+  const prompt = `Rebase the pull request ${pr.github}#${pr.number} (branch "${pr.head}"), whose commits are checked out in this workspace's ${pr.repo} checkout, onto the latest "${pr.version}" of ${pr.github}.
+- The checkout is normally on a detached HEAD: rebase it as it is. Never check out, create, move or delete a local branch: "${pr.head}" may exist locally with the user's own work.
 - Find the remote pointing at github.com/${pr.github} with "git remote -v" (it isn't necessarily named "origin"), fetch "${pr.version}" from it, and rebase onto <that remote>/${pr.version}.
 - Resolve every conflict keeping the pull request's intent while adapting it to the upstream changes; if a conflict can't be resolved with confidence, run "git rebase --abort" and explain why.
 - Never push, and never run any command that changes anything on GitHub.
-Finish with a short summary: which commits conflicted, how each conflict was resolved, and the resulting "git log --oneline" of the branch's own commits.`;
+Finish with a short summary: which commits conflicted, how each conflict was resolved, the resulting "git log --oneline" of the pull request's own commits, and the new HEAD commit's hash, with the command that pushes it to the pull request's branch.`;
   return plugins.claude.send(ws, prompt, { model: REBASE_MODEL });
 }
 async function adoptCurrentCheckout(plugins) {
@@ -14626,6 +14651,7 @@ var CodePane = class extends Component {
               <div class="ws-co-branch-row">
                 <span class="ws-branch ws-co-branch" t-out="r.branch"/>
                 <span t-if="r.checkedOut" class="ws-co-badge">checked out</span>
+                <span t-if="r.detached" class="ws-co-badge" title="checked out without its branch, which stays free for your other checkouts">detached</span>
               </div>
               <div t-if="r.subject" class="ws-commit dim">
                 <t t-out="r.subject"/><t t-if="r.when"> · <t t-out="r.when"/></t>
@@ -14847,6 +14873,7 @@ var CodePane = class extends Component {
     if (r.entry?.error) return r.entry.error;
     if (!r.path) return "no local path configured for this repository";
     if (this.isBaseBranch(r.branch)) return "base branches cannot be pushed";
+    if (r.detached) return "detached checkout: there is no branch to push";
     if (!r.canPush) return "the branch does not exist locally";
     return `push ${r.branch} to the ${r.push_remote} remote`;
   }
@@ -14895,6 +14922,8 @@ var CodePane = class extends Component {
     return this.wsCheckedOut && this.rebasableRepos.length > 0;
   }
   rebaseAllTitle() {
+    if (this.checkoutRows.some((r) => r.detached))
+      return "detached checkouts have no branch to rebase";
     if (!this.wsCheckedOut)
       return "this workspace is not active \u2014 load it first, so rebasing applies to its branches";
     const repos = this.rebasableRepos;
@@ -15016,7 +15045,7 @@ var CodePane = class extends Component {
     const sequence = ++this._historySequence;
     try {
       const [commits, stuck, clickedDiff] = await Promise.all([
-        this.code.commits(r.path, r.branch, {
+        this.code.commits(r.path, r.detached ? "HEAD" : r.branch, {
           base: r.base,
           pullRemote: r.entry?.pull_remote || "",
           count: 100
@@ -15091,7 +15120,8 @@ var CodePane = class extends Component {
     const { prIndex, prsIndex } = this.code.groups();
     return (view.checkouts || []).map((c) => {
       const git = isWt ? this.store.worktreeRepoStatus(wsId, c.repo) : gitByRepo?.get(c.repo);
-      const b = (git?.branches || []).find((x) => x.name === c.branch);
+      const detached = isWt && git?.current === DETACHED;
+      const b = (git?.branches || []).find((x) => x.name === (detached ? DETACHED : c.branch));
       const entry = entryByRepo.get(c.repo) || null;
       const checkedOut = !!c.matches;
       return {
@@ -15099,7 +15129,8 @@ var CodePane = class extends Component {
         repo: c.repo,
         branch: c.branch,
         checkedOut,
-        dirty: !!(c.matches && c.dirty),
+        detached,
+        dirty: !!((c.matches || detached) && c.dirty),
         missing: !!git && !b,
         remote: !!(b && b.remote),
         // the branch has a remote-tracking ref
@@ -15115,13 +15146,13 @@ var CodePane = class extends Component {
         github: entry?.github || "",
         path: entry?.path || "",
         push_remote: entry?.push_remote || "dev",
-        base: entry?.base || baseBranchOf(c.branch),
+        base: !detached && entry?.base || baseBranchOf(c.branch),
         behind: checkedOut ? entry?.behind || 0 : 0,
         ahead: checkedOut ? entry?.ahead || 0 : 0,
         canRebase: checkedOut && !!entry && this.canRebaseRepo(entry),
         // push works on any local branch (explicit refspec) — checkout not required,
         // but base branches are never pushed
-        canPush: !!(b && entry && !entry.error && entry.path) && !this.isBaseBranch(c.branch),
+        canPush: !!(b && !detached && entry && !entry.error && entry.path) && !this.isBaseBranch(c.branch),
         entry
         // the rich repo entry (this.repos) the actions menu operates on
       };
@@ -16499,7 +16530,8 @@ var WorkspacesScreen = class extends Component {
         repo,
         branch,
         github: groups.githubByRepo[repo] || "",
-        present: !!b,
+        // a worktree has its own checkout, even detached from any local branch
+        present: !!b || this.isWt(ws),
         synced: !!b && b.synced,
         // local tip matches the remote ref (has a real bundle)
         pr: groups.prIndex[branchKey(repo, branch)] || null
