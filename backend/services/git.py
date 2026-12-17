@@ -870,7 +870,9 @@ Not listed above? Browse: {doc_browse("reference/backend/testing")}
         self, main_path: str, worktree_path: str, repo: str = ""
     ) -> tuple[bool, str | None]:
         """Remove the git worktree at <worktree_path> (--force, so it goes even with
-        local changes or a running server). Returns (ok, error). Timed event."""
+        local changes or a running server). A worktree whose directory is already
+        gone is pruned from git's records instead (git refuses to remove it).
+        Returns (ok, error). Timed event."""
         if not main_path or not worktree_path:
             return False, "missing path or worktree path"
         p = os.path.expanduser(main_path)
@@ -879,9 +881,14 @@ Not listed above? Browse: {doc_browse("reference/backend/testing")}
         eid = uuid.uuid4().hex
         removing = f"removing worktree ({label})"
         self.notify(removing, event_id=eid, status="start")
-        _, error = self._git(
-            p, "worktree", "remove", "--force", wp, timeout=60, err="git worktree remove failed"
-        )
+        if self.io.is_dir(wp):
+            _, error = self._git(
+                p, "worktree", "remove", "--force", wp, timeout=60, err="git worktree remove failed"
+            )
+        else:
+            _, error = self._git(
+                p, "worktree", "prune", timeout=60, err="git worktree prune failed"
+            )
         self.notify(removing, event_id=eid, status="error" if error else "done")
         return error is None, error
 
