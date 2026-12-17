@@ -1360,6 +1360,19 @@ describe("requested of you", () => {
     expect(localStorage.getItem("goo-review-requests-query")).toBe("review-requested:@me label:x");
   });
 
+  it("folds the requested list and remembers it", async () => {
+    app = await mountRequested();
+    const caret = app.root.querySelector<HTMLElement>(".rq-bar .rl-caret")!;
+    await click(caret);
+    expect(app.root.querySelector(".rq-card")).toBeNull();
+    expect(localStorage.getItem("goo-review-requests-folded")).toBe("1");
+    app.destroy();
+    app = await mountRequested();
+    expect(app.root.querySelector(".rq-card")).toBeNull();
+    await click(app.root.querySelector<HTMLElement>(".rq-bar .rl-caret")!);
+    expect(app.root.querySelectorAll(".rq-card .rl-row")).toHaveLength(2);
+  });
+
   it("Track all tracks every requested PR", async () => {
     app = await mountRequested();
     await click(button(app.root.querySelector<HTMLElement>(".rq-bar")!, "Track all"));

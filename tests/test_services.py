@@ -2790,7 +2790,7 @@ class GitServiceTest(unittest.TestCase):
 
     def test_worktree_remove(self):
         notes = []
-        io = FakeIO()
+        io = FakeIO(dirs={"/wt/demo/community": []})
         svc = services.GitService(
             io, notify=lambda text, **kw: notes.append((text, kw.get("status", "")))
         )
@@ -2801,7 +2801,10 @@ class GitServiceTest(unittest.TestCase):
         self.assertEqual(notes[-1], ("removing worktree (community)", "done"))
 
     def test_worktree_remove_error(self):
-        io = FakeIO(run_result=completed(returncode=1, stderr="fatal: not a working tree"))
+        io = FakeIO(
+            run_result=completed(returncode=1, stderr="fatal: not a working tree"),
+            dirs={"/wt/demo/community": []},
+        )
         ok, err = services.GitService(io).worktree_remove("/repo/community", "/wt/demo/community")
         self.assertFalse(ok)
         self.assertIn("not a working tree", err)
