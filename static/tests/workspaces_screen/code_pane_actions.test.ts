@@ -601,19 +601,26 @@ describe("Code tab — forward ports", () => {
     expect(mustText(rows[0] as HTMLElement, "Create sub workspace")).toBeTruthy();
   });
 
-  it("shows nothing for a PR that isn't merged", async () => {
+  const unmerged = (rows: unknown[]) => ({
+    "/api/mergebot": {
+      states: { "odoo/odoo#101": "blocked" },
+      details: {},
+      forward_ports: { "odoo/odoo#101": rows },
+    },
+  });
+
+  it("lists the forward ports opened before the PR is merged (fw=skipmerge)", async () => {
     await mountCode({
       prs: { community: [prWire()] },
-      routes: {
-        "/api/mergebot": {
-          states: { "odoo/odoo#101": "ready" },
-          forward_ports: {
-            "odoo/odoo#101": [
-              forwardPortRow("saas-19.1", [{ repository: "odoo/odoo", number: 150 }]),
-            ],
-          },
-        },
-      },
+      routes: unmerged([forwardPortRow("saas-19.1", [{ repository: "odoo/odoo", number: 150 }])]),
+    });
+    expect(app.root.querySelector(".ws-fp-row .ws-fp-pull")!.textContent).toContain("#150");
+  });
+
+  it("shows nothing for an unmerged PR without forward-port PRs", async () => {
+    await mountCode({
+      prs: { community: [prWire()] },
+      routes: unmerged([forwardPortRow("saas-19.1", [{ repository: "odoo/odoo" }])]),
     });
     expect(app.root.querySelector(".ws-fp-chain")).toBeNull();
   });
@@ -691,6 +698,27 @@ describe("Code tab — forward ports", () => {
     });
     await click(mustText(app.root.querySelector(".ws-fp-row")!, "Open sub workspace"));
     expect(app.root.querySelector(".wt-detail-name")!.textContent).toBe("saas-19.1-feat-fw");
+  });
+
+  it("opens a sibling sub workspace for a later port of the same chain", async () => {
+    const parent = workspace({ id: "w0", name: "root", checkouts: [] });
+    const port = workspace({
+      parent: "w0",
+      checkouts: [{ repo: "community", branch: "master-feat" }],
+    });
+    const sibling = workspace({
+      id: "w2",
+      name: "saas-19.2-feat-fw",
+      parent: "w0",
+      checkouts: [{ repo: "community", branch: "saas-19.2-master-feat-abcd-fw" }],
+    });
+    await mountCode({
+      workspaces: [port, parent, sibling],
+      prs: { community: [prWire()] },
+      routes: unmerged([forwardPortRow("saas-19.2", [{ repository: "odoo/odoo", number: 151 }])]),
+    });
+    await click(mustText(app.root.querySelector(".ws-fp-row")!, "Open sub workspace"));
+    expect(app.root.querySelector(".wt-detail-name")!.textContent).toBe("saas-19.2-feat-fw");
   });
 });
 
