@@ -11532,7 +11532,7 @@ async function startCreateWorkspace(plugins, prefill = {}, { pickSource = false 
 function findSubWorkspace(config, parentWs, row) {
   const isFwOnto = (branch) => typeof branch === "string" && branch.startsWith(`${row.branch}-`) && branch.endsWith("-fw");
   return (config.config.workspaces || []).find(
-    (w) => w.parent === parentWs.id && (w.checkouts || []).some((c) => isFwOnto(c.branch))
+    (w) => (w.parent === parentWs.id || !!parentWs.parent && w.parent === parentWs.parent) && (w.checkouts || []).some((c) => isFwOnto(c.branch))
   ) || null;
 }
 async function resolvePrBranches(plugins, targets) {
@@ -15067,8 +15067,10 @@ var CodePane = class extends Component {
     this.prsCopied.set(true);
     setTimeout(() => this.prsCopied.set(false), 1400);
   }
-  // One matrix per merged checkout PR. Rows are already sliced by the backend so
-  // only branches after the workspace's target are shown (including empty ones).
+  // One matrix per checkout PR that is merged or already has forward-port PRs
+  // (`fw=skipmerge` opens them before the merge). Rows are already sliced by the
+  // backend so only branches after the workspace's target are shown (including
+  // empty ones).
   get forwardPortChains() {
     const states = this.code.mergebot();
     const matrices = this.code.mbForwardPorts();
@@ -15078,7 +15080,9 @@ var CodePane = class extends Component {
       if (!row.pr || !row.github) continue;
       const key = `${row.github}#${row.pr.number}`;
       const rows = matrices[key];
-      if (states[key] !== "merged" || !Array.isArray(rows) || !rows.length) continue;
+      if (!Array.isArray(rows) || !rows.length) continue;
+      const hasPulls = rows.some((r) => r.cells.some((cell) => cell.pulls.length));
+      if (states[key] !== "merged" && !hasPulls) continue;
       const signature = JSON.stringify(rows);
       if (seenMatrices.has(signature)) continue;
       seenMatrices.add(signature);

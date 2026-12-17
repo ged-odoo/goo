@@ -87,7 +87,7 @@ interface HistoryPayload {
   seq: number;
 }
 
-// a merged checkout PR's forward-port matrix (CodePane.forwardPortChains)
+// a checkout PR's forward-port matrix (CodePane.forwardPortChains)
 type LinkedForwardPortRow = ForwardPortRow & { mergebotUrl: string };
 interface ForwardPortChain {
   key: string;
@@ -705,8 +705,10 @@ export class CodePane extends Component {
     setTimeout(() => this.prsCopied.set(false), 1400);
   }
 
-  // One matrix per merged checkout PR. Rows are already sliced by the backend so
-  // only branches after the workspace's target are shown (including empty ones).
+  // One matrix per checkout PR that is merged or already has forward-port PRs
+  // (`fw=skipmerge` opens them before the merge). Rows are already sliced by the
+  // backend so only branches after the workspace's target are shown (including
+  // empty ones).
   get forwardPortChains(): ForwardPortChain[] {
     const states = this.code.mergebot();
     const matrices = this.code.mbForwardPorts();
@@ -716,7 +718,9 @@ export class CodePane extends Component {
       if (!row.pr || !row.github) continue;
       const key = `${row.github}#${row.pr.number}`;
       const rows = matrices[key];
-      if (states[key] !== "merged" || !Array.isArray(rows) || !rows.length) continue;
+      if (!Array.isArray(rows) || !rows.length) continue;
+      const hasPulls = rows.some((r) => r.cells.some((cell) => cell.pulls.length));
+      if (states[key] !== "merged" && !hasPulls) continue;
       // Linked community/enterprise PR pages expose the same matrix. When both are
       // workspace checkouts, render that chain once instead of duplicating it.
       const signature = JSON.stringify(rows);

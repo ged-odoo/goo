@@ -731,19 +731,22 @@ export async function startCreateWorkspace(
 // A forward-port sub-workspace checks out fw-bot's head branch, which is named
 // `<target>-<source>-<n>-fw` (e.g. master-saas-19.4-…-fw) — not the matrix's bare
 // target label (`row.branch` = "master"). So match a child of this parent whose
-// checkout branch is a forward port onto this row's target.
+// checkout branch is a forward port onto this row's target. A forward-port
+// sub-workspace lists the later ports of the same chain: those are its siblings.
 export function findSubWorkspace<
   W extends Pick<WorkspaceConfig, "id"> & { parent?: string; checkouts?: CheckoutConfig[] },
 >(
   config: { config: { workspaces?: W[] } },
-  parentWs: { id: string },
+  parentWs: { id: string; parent?: string },
   row: { branch: string },
 ): W | null {
   const isFwOnto = (branch: unknown) =>
     typeof branch === "string" && branch.startsWith(`${row.branch}-`) && branch.endsWith("-fw");
   return (
     (config.config.workspaces || []).find(
-      (w) => w.parent === parentWs.id && (w.checkouts || []).some((c) => isFwOnto(c.branch)),
+      (w) =>
+        (w.parent === parentWs.id || (!!parentWs.parent && w.parent === parentWs.parent)) &&
+        (w.checkouts || []).some((c) => isFwOnto(c.branch)),
     ) || null
   );
 }

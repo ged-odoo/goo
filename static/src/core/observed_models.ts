@@ -53,7 +53,7 @@ export interface RepoState {
   fetchedAt: number;
 }
 
-// one row of a merged PR's mergebot forward-port matrix (backend MergebotService):
+// one row of a PR's mergebot forward-port matrix (backend MergebotService):
 // a later branch, with the PRs each repository has there
 export interface ForwardPortPull {
   github: string;
