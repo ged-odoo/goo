@@ -866,10 +866,20 @@ describe("Reviews screen — untracking", () => {
     expect(text(app.root.querySelector(".panel-inline-actions .sub"))).toBe("3 PRs");
   });
 
-  it("untracks a fully merged task without asking, removing its review workspace", async () => {
-    app = await mount({ "/api/mergebot": ALL_MERGED, "/api/workspace/remove": { ok: true } }, {
-      workspaces: [{ ...REVIEW_WS, id: "rw2", name: "17.0-fix-y", location: "worktree" }],
-    } as unknown as Partial<Config>);
+  it("untracks a fully merged task without asking, removing all its local state", async () => {
+    app = await mount(
+      {
+        "/api/mergebot": ALL_MERGED,
+        "/api/workspace/remove": { ok: true },
+        "/api/databases/drop": { ok: true },
+        "/api/code/branches/delete-pr": { deleted: true, kept: null },
+      },
+      {
+        workspaces: [
+          { ...REVIEW_WS, id: "rw2", name: "17.0-fix-y", location: "worktree", db: "17.0-fix-y" },
+        ],
+      } as unknown as Partial<Config>,
+    );
     await click(groupHead("17.0-fix-y").querySelector<HTMLButtonElement>(".dash-kebab")!);
     expect(menuItems()).toEqual([
       "Create workspace",
@@ -882,6 +892,11 @@ describe("Reviews screen — untracking", () => {
     expect(dialog()).toBeNull();
     expect(groupNames()).not.toContain("17.0-fix-y");
     expect(app.callsTo("/api/workspace/remove")[0].body).toMatchObject({ workspace: "rw2" });
+    expect(app.callsTo("/api/databases/drop")[0].body).toMatchObject({ name: "17.0-fix-y" });
+    // the tracked PR's branch only, not its forward port's
+    expect(app.callsTo("/api/code/branches/delete-pr").map((c) => c.body)).toEqual([
+      expect.objectContaining({ github: "odoo/odoo", number: 3, branch: "17.0-fix-y" }),
+    ]);
   });
 
   it("Untrack all closed drops every merged or closed task after confirmation", async () => {
@@ -918,6 +933,11 @@ describe("Reviews screen — untracking", () => {
     expect(text(dialog()?.querySelector(".dialog-title"))).toBe("Untrack unmerged PRs?");
     await clickDialog("Untrack anyway");
     expect(groupNames()).toEqual(["17.0-fix-y", "ext-branch"]);
+    // the branch goes in each repo of the task
+    expect(app.callsTo("/api/code/branches/delete-pr").map((c) => c.body)).toEqual([
+      expect.objectContaining({ github: "odoo/odoo", number: 1, branch: "18.0-task-x" }),
+      expect.objectContaining({ github: "odoo/enterprise", number: 2, branch: "18.0-task-x" }),
+    ]);
   });
 });
 

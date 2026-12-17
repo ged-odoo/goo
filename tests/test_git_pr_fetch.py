@@ -89,6 +89,38 @@ class PrFetchOverSshTest(unittest.TestCase):
         self.assertEqual((ok, error), (True, None))
         self.assertEqual(self.git(self.local, "rev-parse", "pr"), self.pr_head)
 
+    def test_a_pr_branch_is_deleted_once_its_commits_are_all_on_the_pr(self):
+        def branches():
+            return self.git(self.local, "branch", "--list", "--format=%(refname:short)")
+
+        def delete():
+            return self.svc.delete_pr_branch(self.local, "odoo/enterprise", 5, "pr")
+
+        self.assertEqual(delete(), (False, None))  # no such branch
+        self.svc.fetch_pr_head(self.local, "odoo/enterprise", 5, "pr")
+        mine = self.git(self.local, "commit-tree", "pr^{tree}", "-p", "pr", "-m", "mine")
+        self.git(self.local, "branch", "-f", "pr", mine)
+        self.assertEqual(delete(), (False, "1 commit not on odoo/enterprise#5"))
+        self.assertEqual(branches(), "pr")
+        self.git(self.local, "branch", "-f", "pr", self.pr_head)
+        self.assertEqual(delete(), (True, None))
+        self.assertEqual(branches(), "")
+
+    def test_a_pr_branch_in_use_or_unverifiable_is_kept(self):
+        self.busy_pr_branch()
+        for number in (5, 404):  # checked out in a worktree; no such PR to compare with
+            deleted, reason = self.svc.delete_pr_branch(self.local, "odoo/enterprise", number, "pr")
+            self.assertFalse(deleted)
+            self.assertTrue(reason)
+        self.assertEqual(self.git(self.local, "rev-parse", "pr"), self.pr_head)
+
+    def test_a_base_branch_is_never_deleted_as_a_pr_branch(self):
+        self.svc.fetch_pr_head(self.local, "odoo/enterprise", 5, "18.0")
+        self.assertEqual(
+            self.svc.delete_pr_branch(self.local, "odoo/enterprise", 5, "18.0"), (False, None)
+        )
+        self.assertEqual(self.git(self.local, "rev-parse", "18.0"), self.pr_head)
+
     def busy_pr_branch(self):
         """Branch "pr" at PR #5's head, checked out in a worktree of self.local; PR #6
         is one commit on top of it. Returns (worktree path, PR #6's head)."""

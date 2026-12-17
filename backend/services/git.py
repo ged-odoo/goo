@@ -1390,6 +1390,30 @@ Not listed above? Browse: {doc_browse("reference/backend/testing")}
         r, error = self._git(path, "rev-parse", "FETCH_HEAD", timeout=10)
         return (None, error) if error or r is None else (r.stdout.strip(), None)
 
+    def delete_pr_branch(
+        self, path: str, github: str, number: int, branch: str
+    ) -> tuple[bool, str | None]:
+        """Delete the local <branch> of PR #<number>, unless it has commits that aren't
+        on the PR or is checked out somewhere (git refuses then). Returns (deleted,
+        reason it was kept); no reason when there is no such branch."""
+        if is_base_branch(branch):
+            return False, None
+        ref = f"refs/heads/{branch}"
+        _, error = self._git(path, "rev-parse", "--verify", "-q", ref, timeout=10, quiet=True)
+        if error:
+            return False, None
+        head, error = self.fetch_pr_commit(path, github, number)
+        if error or not head:
+            return False, error
+        r, error = self._git(path, "rev-list", "--count", ref, f"^{head}", timeout=30)
+        if error or r is None:
+            return False, error
+        extra = int(r.stdout)
+        if extra:
+            return False, f"{extra} commit{'' if extra == 1 else 's'} not on {github}#{number}"
+        deleted, error, _ = self.delete_branch(path, branch)
+        return deleted, error
+
     def _fast_forward_checkout(
         self, path: str, github: str, number: int, branch: str
     ) -> tuple[bool, str | None]:

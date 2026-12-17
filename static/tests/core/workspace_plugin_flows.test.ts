@@ -451,6 +451,32 @@ describe("remove", () => {
     expect(cfg.workspaces).toEqual([]);
   });
 
+  it("a silent removal drops the db on request, unless something else uses it", async () => {
+    const drops = async (
+      setup: (store: ReturnType<typeof build>["store"]) => void,
+      others = {},
+    ) => {
+      const be = backend({ "/api/workspace/remove": {}, "/api/databases/drop": {} });
+      const w1 = WT("w1");
+      const { plugin, store } = build({ workspaces: [w1, WT("w2", others)] });
+      setup(store);
+      const removed = await plugin.removeSilently(w1, { dropDb: true });
+      return [removed, be.to("/api/databases/drop").map((c) => c.body.name)];
+    };
+    expect(await drops(() => {})).toEqual([true, ["w1-db"]]);
+    // its own server runs: nothing is removed
+    expect(await drops((s) => s.mergeServer({ id: "w1", state: "running" }))).toEqual([false, []]);
+    // the main server runs on it
+    const onMain = { id: "main", state: "running", db: "w1-db" };
+    expect(await drops((s) => s.mergeServer(onMain))).toEqual([true, []]);
+    expect(await drops((s) => s.mergeServer({ ...onMain, state: "stopped" }))).toEqual([
+      true,
+      ["w1-db"],
+    ]);
+    // another workspace is set to use it
+    expect(await drops(() => {}, { db: "w1-db" })).toEqual([true, []]);
+  });
+
   it("keeps a busy child (running server), demoted to root, and tells the user", async () => {
     backend({ "/api/workspace/remove": {} });
     const w1 = WT("w1");

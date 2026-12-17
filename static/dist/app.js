@@ -2964,6 +2964,24 @@ ${res.remote_error}`
       this._dropBranch(repo, branch);
     });
   }
+  // delete the local branch of a PR that is no longer followed, without prompting:
+  // the backend keeps it if it's checked out or has commits that aren't on the PR
+  async deletePrBranch(branch, repo, path, pr) {
+    const label = `local branch ${branch} (${repo})`;
+    try {
+      const { github, number } = pr;
+      const res = await postJSON(
+        "/api/code/branches/delete-pr",
+        { path, branch, github, number }
+      );
+      if (res.kept) this.eventLog.add(`kept ${label}: ${res.kept}`);
+      if (!res.deleted) return;
+      this.eventLog.add(`deleted ${label}`);
+      this._dropBranch(repo, branch);
+    } catch (e) {
+      this.eventLog.add(`kept ${label}: ${errorMessage(e)}`);
+    }
+  }
   // create one or more branches in parallel (each at its own start point) without
   // checking any out, then re-read branch state for just the affected repos. Creating
   // a local branch never touches PRs/runbot/mergebot, so we skip that whole refresh
@@ -5529,10 +5547,8 @@ var WorkspacePlugin = class extends Plugin {
   }
   // the actual cleanup (backend worktree removal + optional db drop + config/local
   // bookkeeping) — shared by the interactive `remove` (after its own confirm dialog)
-  // and the silent cascade (no confirm, no dropDb prompt — a db drop wasn't
-  // explicitly asked for a cascaded child, matching the interactive default of
-  // leaving it alone unless the checkbox was ticked). Returns false (kept) on
-  // failure, true on success.
+  // and removeSilently (no confirm; the cascade leaves the db alone, as it wasn't
+  // explicitly asked for a child). Returns false (kept) on failure, true on success.
   async _removeCleanup(tgt, { dropDb = false } = {}) {
     if (!await this._removeWorktree(tgt, { dropDb })) return false;
     this._forget(tgt);
@@ -5607,10 +5623,16 @@ var WorkspacePlugin = class extends Plugin {
     if (skipped.length) this._notifyKept(skipped);
     this._forget(tgt);
   }
-  // silent per-child removal the cascade drives — no confirm, no dropDb prompt
-  async removeSilently(tgt) {
+  // removal without a confirm, for the cascade and for untracked reviews: nothing is
+  // removed while the workspace's server runs. `dropDb` also drops its database,
+  // unless it's shared with another workspace or the main server runs on it.
+  async removeSilently(tgt, { dropDb = false } = {}) {
     if (this.running(tgt)) return false;
-    return this._removeCleanup(tgt, { dropDb: false });
+    return this._removeCleanup(tgt, { dropDb: dropDb && !this._dbUsedElsewhere(tgt) });
+  }
+  _dbUsedElsewhere({ id, db }) {
+    const main = this.store.server("main");
+    return !!main && main.state !== "stopped" && main.db === db || (this.config.config.workspaces || []).some((w) => w.id !== id && w.db === db);
   }
   _notifyKept(skipped) {
     this.dialogs.open({
@@ -12065,6 +12087,7 @@ var StatusCell = class extends Component {
 // static/src/reviews_screen/reviews.ts
 var REQUEST_QUERY_KEY = "goo-review-requests-query";
 var DEFAULT_REQUEST_QUERY = "review-requested:@me state:open archived:false label:framework-js-review";
+var UNTRACK_CLEANUP = "This also deletes the review workspace with its database, and the local branches whose commits are all on their PR.";
 function readRequestQuery() {
   try {
     return localStorage.getItem(REQUEST_QUERY_KEY) || DEFAULT_REQUEST_QUERY;
@@ -12824,7 +12847,7 @@ var ReviewsScreen = class extends Component {
     const n = rows.length;
     const res = await this.dialogs.open({
       title: `Untrack unmerged PR${n === 1 ? "" : "s"}?`,
-      message: "The base PR or one of its forward ports hasn't been merged yet. Untracking it now means goo stops following it through review and merge.",
+      message: "The base PR or one of its forward ports hasn't been merged yet. Untracking it now means goo stops following it through review and merge. " + UNTRACK_CLEANUP,
       okLabel: "Untrack anyway"
     });
     return !!res;
@@ -12835,7 +12858,7 @@ var ReviewsScreen = class extends Component {
       this.config,
       rows.map((r) => r.id)
     );
-    await this._removeWorkspaceIfOrphaned(rows[0]?.branch);
+    await this._cleanUpUntracked(rows);
   }
   // bulk-drop every closed task — the top bar's "Untrack all closed" button.
   async untrackAllClosed() {
@@ -12844,7 +12867,7 @@ var ReviewsScreen = class extends Component {
     const n = groups.length;
     const res = await this.dialogs.open({
       title: `Untrack ${n} closed task${n === 1 ? "" : "s"}?`,
-      message: "Every PR in these tasks has been merged or closed, forward ports included.",
+      message: "Every PR in these tasks has been merged or closed, forward ports included. " + UNTRACK_CLEANUP,
       okLabel: "Untrack"
     });
     if (!res) return;
@@ -12852,19 +12875,23 @@ var ReviewsScreen = class extends Component {
       this.config,
       groups.flatMap((g) => g.rows.map((r) => r.id))
     );
-    await Promise.all(groups.map((g) => this._removeWorkspaceIfOrphaned(g.rows[0]?.branch)));
+    for (const g of groups) await this._cleanUpUntracked(g.rows);
   }
-  // drop the task's auto-created review workspace (createReviewWorkspace) once
-  // nothing tracked still shares its branch — untracking every PR in a task
-  // shouldn't leave its worktree/checkout behind forever. Skipped (does
-  // nothing) when another row on the same branch is still tracked or when the
-  // workspace is busy (removeSilently itself no-ops then) — the untrack action
-  // was already confirmed, so this stays silent, same as cascade child removal.
-  async _removeWorkspaceIfOrphaned(branch) {
-    if (!branch) return;
-    if (this.allRows().some((r) => r.branch === branch)) return;
+  // delete what goo keeps locally for an untracked task, once nothing tracked still
+  // shares its branch: its review workspace (createReviewWorkspace) with its
+  // database, then its PRs' local branches, which that workspace may have had
+  // checked out. A running review workspace is kept (removeSilently), and so is a
+  // branch in use or with unpushed commits (deletePrBranch).
+  async _cleanUpUntracked(rows) {
+    const branch = rows[0]?.branch;
+    if (!branch || this.allRows().some((r) => r.branch === branch)) return;
     const ws = this.reviewWorkspaceFor(branch);
-    if (ws) await this.wt.removeSilently(ws);
+    if (ws) await this.wt.removeSilently(ws, { dropDb: true });
+    for (const { forwardPort, previous, head, github, number } of rows) {
+      const repo = (this.config.config.repos || []).find((r) => r.github === github && r.path);
+      if (forwardPort || previous || !head || !repo) continue;
+      await this.code.deletePrBranch(head, repo.id, repo.path, { github, number });
+    }
   }
   // where a task may name its odoo.com task: its branch, then its PRs' titles / bodies
   taskTexts(rows) {

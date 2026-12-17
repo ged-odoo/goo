@@ -1614,6 +1614,14 @@ def _api_code_branches_delete(body: dict[str, Any]) -> RouteResult:
     return 400, {"ok": False, "error": error}
 
 
+@post_route("/api/code/branches/delete-pr", "path", "github", "number", "branch")
+def _api_code_branches_delete_pr(body: dict[str, Any]) -> dict[str, Any]:
+    deleted, kept = GIT.delete_pr_branch(
+        body["path"], body["github"], body["number"], body["branch"]
+    )
+    return {"ok": True, "deleted": deleted, "kept": kept}
+
+
 @post_route("/api/code/branch/remote", "path", "branch")
 def _api_code_branch_remote(body: dict[str, Any]) -> RouteResult:
     exists, error = GIT.remote_branch_exists(

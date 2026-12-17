@@ -70,6 +70,11 @@ const REQUEST_QUERY_KEY = "goo-review-requests-query";
 const DEFAULT_REQUEST_QUERY =
   "review-requested:@me state:open archived:false label:framework-js-review";
 
+// the untrack dialogs' warning about what _cleanUpUntracked deletes
+const UNTRACK_CLEANUP =
+  "This also deletes the review workspace with its database, and the local branches " +
+  "whose commits are all on their PR.";
+
 function readRequestQuery(): string {
   try {
     return localStorage.getItem(REQUEST_QUERY_KEY) || DEFAULT_REQUEST_QUERY;
@@ -950,7 +955,8 @@ export class ReviewsScreen extends Component {
       title: `Untrack unmerged PR${n === 1 ? "" : "s"}?`,
       message:
         "The base PR or one of its forward ports hasn't been merged yet. " +
-        "Untracking it now means goo stops following it through review and merge.",
+        "Untracking it now means goo stops following it through review and merge. " +
+        UNTRACK_CLEANUP,
       okLabel: "Untrack anyway",
     });
     return !!res;
@@ -962,7 +968,7 @@ export class ReviewsScreen extends Component {
       this.config,
       rows.map((r) => r.id),
     );
-    await this._removeWorkspaceIfOrphaned(rows[0]?.branch);
+    await this._cleanUpUntracked(rows);
   }
 
   // bulk-drop every closed task — the top bar's "Untrack all closed" button.
@@ -972,7 +978,9 @@ export class ReviewsScreen extends Component {
     const n = groups.length;
     const res = await this.dialogs.open({
       title: `Untrack ${n} closed task${n === 1 ? "" : "s"}?`,
-      message: "Every PR in these tasks has been merged or closed, forward ports included.",
+      message:
+        "Every PR in these tasks has been merged or closed, forward ports included. " +
+        UNTRACK_CLEANUP,
       okLabel: "Untrack",
     });
     if (!res) return;
@@ -980,20 +988,24 @@ export class ReviewsScreen extends Component {
       this.config,
       groups.flatMap((g) => g.rows.map((r) => r.id)),
     );
-    await Promise.all(groups.map((g) => this._removeWorkspaceIfOrphaned(g.rows[0]?.branch)));
+    for (const g of groups) await this._cleanUpUntracked(g.rows);
   }
 
-  // drop the task's auto-created review workspace (createReviewWorkspace) once
-  // nothing tracked still shares its branch — untracking every PR in a task
-  // shouldn't leave its worktree/checkout behind forever. Skipped (does
-  // nothing) when another row on the same branch is still tracked or when the
-  // workspace is busy (removeSilently itself no-ops then) — the untrack action
-  // was already confirmed, so this stays silent, same as cascade child removal.
-  async _removeWorkspaceIfOrphaned(branch: string | undefined): Promise<void> {
-    if (!branch) return;
-    if (this.allRows().some((r) => r.branch === branch)) return;
+  // delete what goo keeps locally for an untracked task, once nothing tracked still
+  // shares its branch: its review workspace (createReviewWorkspace) with its
+  // database, then its PRs' local branches, which that workspace may have had
+  // checked out. A running review workspace is kept (removeSilently), and so is a
+  // branch in use or with unpushed commits (deletePrBranch).
+  async _cleanUpUntracked(rows: ReviewRow[]): Promise<void> {
+    const branch = rows[0]?.branch;
+    if (!branch || this.allRows().some((r) => r.branch === branch)) return;
     const ws = this.reviewWorkspaceFor(branch);
-    if (ws) await this.wt.removeSilently(ws);
+    if (ws) await this.wt.removeSilently(ws, { dropDb: true });
+    for (const { forwardPort, previous, head, github, number } of rows) {
+      const repo = (this.config.config.repos || []).find((r) => r.github === github && r.path);
+      if (forwardPort || previous || !head || !repo) continue;
+      await this.code.deletePrBranch(head, repo.id, repo.path, { github, number });
+    }
   }
 
   // where a task may name its odoo.com task: its branch, then its PRs' titles / bodies
