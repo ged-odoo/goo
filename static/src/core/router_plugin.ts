@@ -1,8 +1,10 @@
 // Hash-based section routing.
 
+import { visibleNav } from "./common.ts";
 import { SECTIONS } from "./config.ts";
+import { ConfigPlugin } from "./config_plugin.ts";
 
-import { Plugin, signal } from "@odoo/owl";
+import { Plugin, computed, signal, usePlugin } from "@odoo/owl";
 
 // retired section ids → their successor (stale bookmarks/links keep working)
 // retired sections redirect: old bookmarks/bundles keep working
@@ -22,15 +24,19 @@ const ALIASES: Record<string, string> = {
 
 export class RouterPlugin extends Plugin {
   static sequence = 1;
-  section = signal(this._fromHash());
+  config = usePlugin(ConfigPlugin);
+  _hashSection = signal(this._fromHash());
+  // an empty or unknown hash opens the first tab of the sidebar
+  section = computed(() => this._hashSection() || visibleNav(this.config.config.tabs)[0].id);
   setup(): void {
-    window.addEventListener("hashchange", () => this.section.set(this._fromHash()));
+    window.addEventListener("hashchange", () => this._hashSection.set(this._fromHash()));
   }
 
+  // the section the hash names, "" when it names none
   _fromHash(): string {
     const raw = location.hash.replace("#", "");
     const s = ALIASES[raw] || raw;
-    return SECTIONS.includes(s) ? s : "workspaces";
+    return SECTIONS.includes(s) ? s : "";
   }
 
   go(section: string): void {

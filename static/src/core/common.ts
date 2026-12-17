@@ -17,6 +17,7 @@ import { DialogPlugin } from "./dialog_plugin.ts";
 import { ServerPlugin } from "./server_plugin.ts";
 import { StorePlugin } from "./store_plugin.ts";
 import type { LogBuffer } from "./log_buffer.ts";
+import type { TabConfig } from "./config.ts";
 
 export const appBus = new EventBus();
 
@@ -138,6 +139,22 @@ export function mergedTabIds(configured: readonly { id: string }[] | null | unde
       out.splice(++anchor, 0, n.id);
     }
   }
+  return out;
+}
+
+// The sidebar tabs, in order: the saved tab config (order + visibility, see TabsEditor)
+// merged with NAV (see mergedTabIds). An unconfigured tab defaults to visible, except
+// opt-in tabs, hidden until enabled in the Tabs editor. Configuration is always shown.
+export function visibleNav(configured: readonly TabConfig[] | null | undefined): NavItem[] {
+  const meta: Record<string, NavItem> = Object.fromEntries(NAV.map((n) => [n.id, n]));
+  const cfg = Object.fromEntries((configured || []).map((t) => [t.id, t]));
+  const shown = (id: string) =>
+    id === "config" || (cfg[id] ? cfg[id].visible !== false : !meta[id].optIn);
+  if (!configured || !configured.length) return NAV.filter((n) => shown(n.id));
+  const out = mergedTabIds(configured)
+    .filter((id) => shown(id))
+    .map((id) => meta[id]);
+  if (!out.some((n) => n.id === "config")) out.push(meta.config);
   return out;
 }
 // ─────────────────────────── Topbar ───────────────────────────
