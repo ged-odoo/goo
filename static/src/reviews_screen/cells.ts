@@ -64,9 +64,17 @@ export function matrixMerged(pull: { status?: string }): boolean {
   return /^merged\b/i.test(pull.status || "");
 }
 
-// a forward-port matrix row's pulls in one repo
+// whether a forward-port matrix cell's pull was closed without being merged: the
+// matrix titles a merged one "merged at …", though GitHub calls both closed
+export function matrixClosed(pull: { status?: string }): boolean {
+  return /^closed\b/i.test(pull.status || "");
+}
+
+// a forward-port matrix row's pulls in one repo, the ones closed unmerged excluded
 export function forwardPortPulls(fp: ForwardPortRow, github: string): ForwardPortPull[] {
-  return (fp.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github);
+  return (fp.cells || [])
+    .flatMap((c) => c.pulls || [])
+    .filter((p) => p.github === github && !matrixClosed(p));
 }
 
 // Requested of you: the PR's title (a link, with a draft badge) / its Track button.
@@ -180,12 +188,13 @@ export class BranchCell extends Component {
   }
 }
 
-// Status: the one primary indicator — merged > staged > r+'d > reviewed > commented >
+// Status: the one primary indicator — merged > closed > staged > r+'d > reviewed > commented >
 // to-review — folding mergebot's staging state, its r+ acknowledgement (mbIsRPlus, common.ts) and the review-
 // status fetch (ReviewsPlugin) into a single pill, in the existing dash-pr-state
 // category palette (blocked/progress/ready/merged) so it matches the rest of the app.
 export const STATUS_META: Record<StatusKey, { label: string; cls: string }> = {
   merged: { label: "Merged", cls: "merged" },
+  closed: { label: "Closed", cls: "other" },
   staged: { label: "Staged", cls: "ready" },
   rplus: { label: "R+'d", cls: "ready" },
   commented: { label: "Commented", cls: "progress" },
@@ -193,10 +202,12 @@ export const STATUS_META: Record<StatusKey, { label: string; cls: string }> = {
   to_review: { label: "To review", cls: "blocked" },
 };
 
-// "merged" outranks everything else, then "staged" (mergebot has put the PR in a
-// staging). mbIsRPlus also returns true for a "merged" or staged mbState, so both
+// "merged" outranks everything else, then "closed" (mergebot's word for closed
+// unmerged — GitHub's "closed" covers merged PRs too) and "staged" (mergebot has put
+// the PR in a staging). mbIsRPlus also returns true for a "merged" or staged mbState, so both
 // must be caught here first or they'd be misfiled as "rplus" instead.
-export type StatusKey = "merged" | "staged" | "rplus" | "reviewed" | "commented" | "to_review";
+export type StatusKey =
+  "merged" | "closed" | "staged" | "rplus" | "reviewed" | "commented" | "to_review";
 
 export function statusKey(
   row: { state?: string; reviewStatus?: ReviewStatus },
@@ -204,6 +215,7 @@ export function statusKey(
   mbDetail: string,
 ): StatusKey {
   if (isMerged(row, mbState)) return "merged";
+  if (mbState === "closed") return "closed";
   if (mbState === "staged" || mbState === "staging") return "staged";
   if (mbIsRPlus(mbState, mbDetail)) return "rplus";
   if (row.reviewStatus === "reviewed") return "reviewed";
@@ -212,7 +224,7 @@ export function statusKey(
 }
 
 // true iff every row in a task is merged AND every forward port it has opened
-// is itself merged too — the bar for "safe to untrack without asking first".
+// is itself merged too, or closed — the bar for "safe to untrack without asking first".
 // A forward-port branch with no PR opened yet fails this (the propagation
 // isn't finished), same as any pull that's still open.
 export function taskFullyMerged(
@@ -227,7 +239,10 @@ export function taskFullyMerged(
       const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
       if (!pulls.length) return false;
       return pulls.every(
-        (p) => matrixMerged(p) || code.mergebot()[`${p.github}#${p.number}`] === "merged",
+        (p) =>
+          matrixMerged(p) ||
+          matrixClosed(p) ||
+          code.mergebot()[`${p.github}#${p.number}`] === "merged",
       );
     });
   });

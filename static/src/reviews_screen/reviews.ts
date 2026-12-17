@@ -122,6 +122,7 @@ export class ReviewsScreen extends Component {
             <option value="rplus">R+'d</option>
             <option value="staged">Staged</option>
             <option value="merged">Merged</option>
+            <option value="closed">Closed</option>
           </select>
           <label class="rev-chk" title="show the PRs opened from outside the organization">
             <input type="checkbox" t-att-checked="this.showExternal()" t-on-change="() => this.showExternal.set(!this.showExternal())"/>External
@@ -275,8 +276,8 @@ export class ReviewsScreen extends Component {
   groupByBranch = (row: ReviewRow): string => row.branch;
 
   // a task's rows as listed: its tracked PRs, then — once one is merged — a row
-  // per forward port fw-bot opened in that PR's own repo, ordered by version (the
-  // matrix's branch order) then repo.
+  // per forward port fw-bot opened in that PR's own repo (one closed unmerged is
+  // left out), ordered by version (the matrix's branch order) then repo.
   // The merged rows of the versions before the latest one with a PR are folded
   // behind a "Show N previous pull requests" row (see expandedTasks) — their info
   // is only fetched once shown.
@@ -971,7 +972,8 @@ export class ReviewsScreen extends Component {
     const n = groups.length;
     const res = await this.dialogs.open({
       title: `Untrack ${n} fully-merged task${n === 1 ? "" : "s"}?`,
-      message: "Every base PR and forward port in these tasks has been merged.",
+      message:
+        "Every base PR in these tasks has been merged, and every forward port merged or closed.",
       okLabel: "Untrack",
     });
     if (!res) return;

@@ -11902,8 +11902,11 @@ function isMerged(row, mbState) {
 function matrixMerged(pull) {
   return /^merged\b/i.test(pull.status || "");
 }
+function matrixClosed(pull) {
+  return /^closed\b/i.test(pull.status || "");
+}
 function forwardPortPulls(fp, github) {
-  return (fp.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github);
+  return (fp.cells || []).flatMap((c) => c.pulls || []).filter((p) => p.github === github && !matrixClosed(p));
 }
 var RequestedPrCell = class extends Component {
   static components = { TaskButton };
@@ -11997,6 +12000,7 @@ var BranchCell = class extends Component {
 };
 var STATUS_META = {
   merged: { label: "Merged", cls: "merged" },
+  closed: { label: "Closed", cls: "other" },
   staged: { label: "Staged", cls: "ready" },
   rplus: { label: "R+'d", cls: "ready" },
   commented: { label: "Commented", cls: "progress" },
@@ -12005,6 +12009,7 @@ var STATUS_META = {
 };
 function statusKey(row, mbState, mbDetail) {
   if (isMerged(row, mbState)) return "merged";
+  if (mbState === "closed") return "closed";
   if (mbState === "staged" || mbState === "staging") return "staged";
   if (mbIsRPlus(mbState, mbDetail)) return "rplus";
   if (row.reviewStatus === "reviewed") return "reviewed";
@@ -12020,7 +12025,7 @@ function taskFullyMerged(rows, code) {
       const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
       if (!pulls.length) return false;
       return pulls.every(
-        (p) => matrixMerged(p) || code.mergebot()[`${p.github}#${p.number}`] === "merged"
+        (p) => matrixMerged(p) || matrixClosed(p) || code.mergebot()[`${p.github}#${p.number}`] === "merged"
       );
     });
   });
@@ -12106,6 +12111,7 @@ var ReviewsScreen = class extends Component {
             <option value="rplus">R+'d</option>
             <option value="staged">Staged</option>
             <option value="merged">Merged</option>
+            <option value="closed">Closed</option>
           </select>
           <label class="rev-chk" title="show the PRs opened from outside the organization">
             <input type="checkbox" t-att-checked="this.showExternal()" t-on-change="() => this.showExternal.set(!this.showExternal())"/>External
@@ -12252,8 +12258,8 @@ var ReviewsScreen = class extends Component {
   rows = () => this.groupsView().flatMap((g) => this.taskRows(g.rows));
   groupByBranch = (row) => row.branch;
   // a task's rows as listed: its tracked PRs, then — once one is merged — a row
-  // per forward port fw-bot opened in that PR's own repo, ordered by version (the
-  // matrix's branch order) then repo.
+  // per forward port fw-bot opened in that PR's own repo (one closed unmerged is
+  // left out), ordered by version (the matrix's branch order) then repo.
   // The merged rows of the versions before the latest one with a PR are folded
   // behind a "Show N previous pull requests" row (see expandedTasks) — their info
   // is only fetched once shown.
@@ -12838,7 +12844,7 @@ var ReviewsScreen = class extends Component {
     const n = groups.length;
     const res = await this.dialogs.open({
       title: `Untrack ${n} fully-merged task${n === 1 ? "" : "s"}?`,
-      message: "Every base PR and forward port in these tasks has been merged.",
+      message: "Every base PR in these tasks has been merged, and every forward port merged or closed.",
       okLabel: "Untrack"
     });
     if (!res) return;

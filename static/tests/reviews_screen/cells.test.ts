@@ -25,6 +25,12 @@ describe("statusKey", () => {
     expect(statusKey({ state: "open" }, "merged", "")).toBe("merged");
   });
 
+  it("closed when mergebot says closed, not on GitHub's word alone", () => {
+    expect(statusKey({ state: "closed", reviewStatus: "to_review" }, "closed", "")).toBe("closed");
+    expect(statusKey({ state: "closed" }, "merged", "")).toBe("merged");
+    expect(statusKey({ state: "closed" }, "", "")).toBe("to_review");
+  });
+
   it("staged when mergebot has the PR in a staging", () => {
     expect(statusKey({ state: "open" }, "staged", "")).toBe("staged");
     expect(statusKey({ state: "open" }, "staging", "")).toBe("staged");
@@ -84,6 +90,19 @@ describe("taskFullyMerged", () => {
     };
     const mergebot = { "odoo/odoo#2": "open" };
     expect(taskFullyMerged(rows, fakeCode(mergebot, mbForwardPorts))).toBe(false);
+  });
+
+  it("doesn't wait for a forward port closed unmerged", () => {
+    const rows = [{ github: "odoo/odoo", number: 1, state: "merged" }];
+    const pulls = (status: string) => [
+      { github: "odoo/odoo", number: 2, status },
+      { github: "odoo/enterprise", number: 3, status: "closed" },
+    ];
+    const ports = (status: string) => ({
+      "odoo/odoo#1": [{ branch: "18.0", cells: [{ pulls: pulls(status) }] }],
+    });
+    expect(taskFullyMerged(rows, fakeCode({}, ports("merged at 2026-12-17")))).toBe(true);
+    expect(taskFullyMerged(rows, fakeCode({}, ports("approved, is not ready")))).toBe(false);
   });
 
   it("true when every row and every forward-port pull is merged", () => {

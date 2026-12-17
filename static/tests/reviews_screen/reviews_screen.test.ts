@@ -311,6 +311,33 @@ describe("Reviews screen — the queue", () => {
     ]);
   });
 
+  it("leaves out a forward port closed unmerged, and marks a tracked PR closed as such", async () => {
+    const [fw] = MERGEBOT.forward_ports["odoo/odoo#3"];
+    const pull = (number: number, status: string) => ({
+      ...fw.cells[0].pulls[0],
+      number,
+      status,
+    });
+    app = await mount({
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        states: { ...MERGEBOT.states, "odoo/odoo#1": "closed" },
+        forward_ports: {
+          "odoo/odoo#3": [
+            { ...fw, cells: [{ ...fw.cells[0], pulls: [pull(30, "closed"), pull(31, "opened")] }] },
+          ],
+        },
+      }),
+    });
+    expect(groupRows("17.0-fix-y").map((r) => cols(r)[1])).toEqual(["", "odoo/odoo#31"]);
+    expect(text(groupHead("17.0-fix-y").querySelector(".rl-group-count"))).toBe("(2)");
+    const asked = app
+      .callsTo("/api/prs/info")
+      .flatMap((c) => (c.body as { prs: PrRef[] }).prs.map((p) => p.number));
+    expect(asked).not.toContain(30);
+    expect(text(groupRows("18.0-task-x")[0].querySelector(".dash-pr-state"))).toBe("Closed");
+  });
+
   it("fetches a folded previous pull request's info only once shown", async () => {
     const [fw, pending] = MERGEBOT.forward_ports["odoo/odoo#3"];
     const mergedFw = {
