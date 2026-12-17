@@ -884,17 +884,29 @@ describe("Reviews screen — untracking", () => {
     expect(app.callsTo("/api/workspace/remove")[0].body).toMatchObject({ workspace: "rw2" });
   });
 
-  it("Untrack all merged drops every fully merged task after confirmation", async () => {
-    app = await mount({ "/api/mergebot": ALL_MERGED });
-    const btn = (): HTMLButtonElement => button(app.root, "Untrack all merged (1)");
+  it("Untrack all closed drops every merged or closed task after confirmation", async () => {
+    app = await mount({
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        // 17.0-fix-y is fully merged, ext-branch closed unmerged, 18.0-task-x half closed
+        states: {
+          ...MERGEBOT.states,
+          "odoo/odoo#30": "merged",
+          "other/lib#4": "closed",
+          "odoo/odoo#1": "closed",
+        },
+        forward_ports: { "odoo/odoo#3": [MERGEBOT.forward_ports["odoo/odoo#3"][0]] },
+      }),
+    });
+    const btn = (): HTMLButtonElement => button(app.root, "Untrack all closed (2)");
     await click(btn());
-    expect(text(dialog()?.querySelector(".dialog-title"))).toBe("Untrack 1 fully-merged task?");
+    expect(text(dialog()?.querySelector(".dialog-title"))).toBe("Untrack 2 closed tasks?");
     await clickDialog("Discard");
     expect(groupNames()).toContain("17.0-fix-y");
     await click(btn());
     await clickDialog("Untrack");
-    expect(groupNames()).toEqual(["18.0-task-x", "ext-branch"]);
-    expect(text(app.root).includes("Untrack all merged")).toBe(false);
+    expect(groupNames()).toEqual(["18.0-task-x"]);
+    expect(text(app.root).includes("Untrack all closed")).toBe(false);
   });
 
   it("untracking one PR of a multi-repo task asks for that task's group", async () => {

@@ -39,7 +39,7 @@ export interface ReviewRow {
   important: boolean;
 }
 
-// the slice of CodePlugin's mergebot store taskFullyMerged reads (forward-port
+// the slice of CodePlugin's mergebot store taskClosed reads (forward-port
 // cells/pulls may be missing on a partial matrix)
 export interface MergebotView {
   mergebot(): Record<string, string>;
@@ -223,18 +223,19 @@ export function statusKey(
   return "to_review";
 }
 
-// true iff every row in a task is merged AND every forward port it has opened
-// is itself merged too, or closed — the bar for "safe to untrack without asking first".
-// A forward-port branch with no PR opened yet fails this (the propagation
-// isn't finished), same as any pull that's still open.
-export function taskFullyMerged(
+// true iff every row in a task is closed unmerged (nothing left to propagate), or
+// merged with every forward port it has opened itself merged or closed — the bar for
+// "safe to untrack without asking first". A merged row's forward-port branch with no
+// PR opened yet fails this (the propagation isn't finished), same as any pull that's
+// still open.
+export function taskClosed(
   rows: Pick<ReviewRow, "github" | "number" | "state">[],
   code: MergebotView,
 ): boolean {
   return rows.every((row) => {
     const key = `${row.github}#${row.number}`;
     const mbState = code.mergebot()[key] || "";
-    if (!isMerged(row, mbState)) return false;
+    if (!isMerged(row, mbState)) return mbState === "closed";
     return (code.mbForwardPorts()[key] || []).every((fp) => {
       const pulls = (fp.cells || []).flatMap((c) => c.pulls || []);
       if (!pulls.length) return false;
@@ -242,7 +243,7 @@ export function taskFullyMerged(
         (p) =>
           matrixMerged(p) ||
           matrixClosed(p) ||
-          code.mergebot()[`${p.github}#${p.number}`] === "merged",
+          ["merged", "closed"].includes(code.mergebot()[`${p.github}#${p.number}`]),
       );
     });
   });
