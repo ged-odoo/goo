@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { mountApp, type MountedApp, type Route } from "../helpers/app.ts";
+import { mergebotRoute } from "../helpers/reviews_fixtures.ts";
 
 const DAY = 24 * 3600 * 1000;
 const iso = (daysAgo: number): string => new Date(Date.now() - daysAgo * DAY).toISOString();
@@ -65,13 +66,17 @@ const PRS = {
     {
       id: "enterprise",
       github: "odoo/enterprise",
-      prs: [pr("odoo/enterprise", 303, "stale", { state: "MERGED" })],
+      prs: [pr("odoo/enterprise", 303, "stale", { state: "MERGED", updated_at: iso(5) })],
     },
   ],
 };
 
 const MERGEBOT = {
-  states: { "odoo/odoo#101": "blocked", "odoo/odoo#202": "error" },
+  states: {
+    "odoo/odoo#101": "blocked",
+    "odoo/odoo#202": "error",
+    "odoo/enterprise#303": "merged",
+  },
   details: { "odoo/odoo#101": "Review, CI" },
   forward_ports: {},
 };
@@ -79,7 +84,7 @@ const MERGEBOT = {
 const ROUTES: Record<string, Route> = {
   "/api/code/branches": BRANCHES,
   "/api/prs": PRS,
-  "/api/mergebot": MERGEBOT,
+  "/api/mergebot": mergebotRoute(MERGEBOT),
   "/api/prs/for-branches": { prs: [] },
   "/api/runbot": { states: {} },
 };
@@ -100,11 +105,11 @@ const mount = (routes: Record<string, Route> = {}, config = {}) =>
   });
 
 const groupNames = (): string[] =>
-  [...app.root.querySelectorAll(".rl-group-head .br-branch")].map((e) => e.textContent ?? "");
+  [...app.root.querySelectorAll(".rl-group-head .rl-group-label")].map((e) => e.textContent ?? "");
 
 const groupRows = (name: string): HTMLElement[] => {
   const head = [...app.root.querySelectorAll(".rl-group-head")].find(
-    (h) => h.querySelector(".br-branch")?.textContent === name,
+    (h) => h.querySelector(".rl-group-label")?.textContent === name,
   )!;
   return [...head.closest("tbody")!.querySelectorAll<HTMLElement>("tr.rl-row")];
 };
@@ -127,8 +132,14 @@ async function setSelect(sel: HTMLSelectElement, value: string): Promise<void> {
   await app.settle();
 }
 
+// a row's Version / ID / Title / Branch / Status cells, as text
+const cols = (row: HTMLElement): string[] =>
+  [...row.querySelectorAll("td:not(.pr-updated)")]
+    .slice(0, 5)
+    .map((td) => td.textContent?.trim() ?? "");
+
 async function openMenu(group: string, repo: string): Promise<HTMLElement> {
-  const row = groupRows(group).find((r) => r.querySelector(".brg-repo")?.textContent === repo)!;
+  const row = groupRows(group).find((r) => cols(r)[1].startsWith(`odoo/${repo}`))!;
   row.querySelector<HTMLButtonElement>(".dash-kebab")!.click();
   await app.settle();
   return document.querySelector<HTMLElement>(".action-menu")!;
@@ -142,47 +153,177 @@ describe("Branches & PRs screen — listing", () => {
     app = await mount();
     expect(app.root.querySelector("h1")?.textContent).toContain("Branches & PRs");
     // default filter hides fully merged groups ("stale" only has a merged PR); groups
-    // sort by their rows' summed update times, so the two-repo feat-a leads
-    expect(groupNames()).toEqual(["feat-a", "master", "local-only", "remote-only"]);
+    // sort by their latest update
+    expect(groupNames()).toEqual(["master", "feat-a", "remote-only", "local-only"]);
     expect(app.root.textContent).toContain("4 branches · 2 PRs");
 
-    // feat-a: community (with its PR) then enterprise — config repo order
+    // community (with its PR) then enterprise, without one
     const featA = groupRows("feat-a");
-    expect(featA.map((r) => r.querySelector(".brg-repo")?.textContent)).toEqual([
-      "community",
-      "enterprise",
+    expect(featA.map(cols)).toEqual([
+      ["master", "odoo/odoo#101", "PR feat-a", "feat-a", "To review"],
+      ["master", "odoo/enterprise", "No pull request", "feat-a", "—"],
     ]);
-    // pushed branch → GitHub link
-    expect(featA[0].querySelector<HTMLAnchorElement>(".br-repo-link")?.href).toContain(
-      "github.com",
+    expect(featA[0].querySelector<HTMLAnchorElement>(".pr-link")?.href).toBe(
+      "https://github.com/odoo/odoo/pull/101",
     );
-    expect(featA[0].querySelector(".pr-link")?.textContent).toBe("#101");
-    expect(featA[0].querySelector(".pr-state")?.textContent).toBe("open");
-    expect(featA[1].querySelector(".brg-pr")?.textContent).toContain("—");
+    // pushed branch → GitHub link
+    for (const row of featA)
+      expect(row.querySelector<HTMLAnchorElement>(".rev-branch-name")?.href).toMatch(
+        /^https:\/\/github\.com\/odoo-dev\/\w+\/tree\/feat-a$/,
+      );
 
-    // mergebot state badge with the missing requirements in its tooltip
-    const mb = featA[0].querySelector<HTMLAnchorElement>(".dash-pr-state")!;
-    expect(mb.textContent).toBe("blocked");
-    expect(mb.title).toBe("mergebot: blocked — missing: Review, CI");
+    // mergebot's state with the missing requirements in the status' tooltip
+    expect(featA[0].querySelector<HTMLElement>(".dash-pr-state")!.title).toBe(
+      "mergebot: blocked — missing: Review, CI",
+    );
+    // the recently merged PR is asked too, though not listed: it may have forward ports
     expect(app.callsTo("/api/mergebot")[0].body).toEqual({
       prs: [
         { github: "odoo/odoo", number: 101 },
+        { github: "odoo/enterprise", number: 303 },
         { github: "odoo/odoo", number: 202 },
       ],
       refresh: false,
     });
 
-    // PR-only row: dim repo label, draft badge, PR title as the commit column
     const [only] = groupRows("remote-only");
-    expect(only.querySelector(".brg-repo .dim")?.textContent).toBe("community");
-    expect(only.querySelector(".pr-state")?.textContent).toBe("draft");
-    expect(only.querySelector(".brg-commit")?.textContent).toBe("PR remote-only");
+    expect(cols(only)).toEqual([
+      "master",
+      "odoo/odoo#202",
+      "PR remote-onlydraft",
+      "remote-only",
+      "Error",
+    ]);
 
     // the checked-out branch row is highlighted; the dirty enterprise master isn't listed
     // as a branch in enterprise, but the active community master is
     expect(groupRows("master")[0].classList.contains("active")).toBe(true);
+    // a base branch has no PR of its own
+    expect(cols(groupRows("master")[0])[2]).toBe("No pull request");
     // local-only (not pushed): plain label, no link
-    expect(groupRows("local-only")[0].querySelector(".br-repo-link")).toBeNull();
+    expect(groupRows("local-only")[0].querySelector("a")).toBeNull();
+  });
+
+  it("badges a checked-out branch of a dirty repo", async () => {
+    const [community, enterprise] = BRANCHES.repos;
+    app = await mount({
+      "/api/code/branches": { repos: [{ ...community, dirty: true }, enterprise] },
+    });
+    expect(groupRows("master")[0].querySelector(".dirty-badge")).not.toBeNull();
+    expect(groupRows("feat-a")[0].querySelector(".dirty-badge")).toBeNull();
+  });
+
+  it("lists every PR of a branch, the branch's own actions on the open one only", async () => {
+    app = await mount({
+      "/api/prs": {
+        repos: [
+          {
+            id: "community",
+            github: "odoo/odoo",
+            prs: [
+              pr("odoo/odoo", 90, "feat-a", { state: "CLOSED", base: "19.0" }),
+              pr("odoo/odoo", 101, "feat-a", { base: "19.0" }),
+            ],
+          },
+        ],
+      },
+      "/api/mergebot": mergebotRoute({
+        ...MERGEBOT,
+        states: { ...MERGEBOT.states, "odoo/odoo#90": "closed" },
+      }),
+    });
+    const prs = groupRows("feat-a").filter((r) => cols(r)[1].startsWith("odoo/odoo"));
+    expect(prs.map((r) => [cols(r)[0], cols(r)[1], cols(r)[4]])).toEqual([
+      ["19.0", "odoo/odoo#101", "To review"],
+      ["19.0", "odoo/odoo#90", "Closed"],
+    ]);
+    prs[1].querySelector<HTMLButtonElement>(".dash-kebab")!.click();
+    await app.settle();
+    expect(menuItems(document.querySelector(".action-menu")!)).toEqual([
+      "Open on Mergebot",
+      "Open on Runbot",
+    ]);
+  });
+
+  it("shows an open PR's CI as a pill, its checks a click away", async () => {
+    const checks = [{ context: "ci/runbot", state: "failure", url: "https://ci.example/1" }];
+    app = await mount({
+      "/api/prs": {
+        repos: [
+          {
+            id: "community",
+            github: "odoo/odoo",
+            prs: [pr("odoo/odoo", 101, "feat-a", { ci: { overall: "failure", checks } })],
+          },
+        ],
+      },
+    });
+    const pill = groupRows("feat-a")[0].querySelector<HTMLButtonElement>(".rev-ci")!;
+    expect(pill.className).toBe("dash-ci rev-ci fail");
+    pill.click();
+    await app.settle();
+    const item = document.querySelector<HTMLAnchorElement>(".ci-menu .ci-menu-item")!;
+    expect(item.textContent).toContain("ci/runbot");
+    expect(item.href).toBe("https://ci.example/1");
+  });
+
+  it("lists a merged PR's forward ports by version, the merged versions folded", async () => {
+    const pull = (number: number, status: string) => ({
+      github: "odoo/odoo",
+      number,
+      status,
+      detail: "",
+      category: "",
+    });
+    const fw = (branchName: string, ...pulls: ReturnType<typeof pull>[]) => ({
+      branch: branchName,
+      cells: [{ repository: "odoo/odoo", pulls }],
+    });
+    app = await mount({
+      "/api/prs": {
+        repos: [
+          {
+            id: "community",
+            github: "odoo/odoo",
+            prs: [pr("odoo/odoo", 700, "18.0-fix", { state: "CLOSED", base: "18.0" })],
+          },
+        ],
+      },
+      "/api/mergebot": mergebotRoute({
+        states: { "odoo/odoo#700": "merged", "odoo/odoo#702": "blocked" },
+        details: { "odoo/odoo#702": "Review" },
+        forward_ports: {
+          "odoo/odoo#700": [
+            fw("19.0", pull(701, "merged at today")),
+            fw("master", pull(702, "opened")),
+          ],
+        },
+      }),
+      "/api/prs/info": (body: unknown) => ({
+        prs: (body as { prs: { number: number }[] }).prs.map(({ number }) =>
+          pr("odoo/odoo", number, `x-18.0-fix-${number}-fw`, { title: `Port ${number}` }),
+        ),
+      }),
+    });
+    // closed on GitHub, yet listed as in flight: a forward port isn't merged
+    expect(groupNames()).toContain("18.0-fix");
+    const [fold, open] = groupRows("18.0-fix");
+    expect(fold.textContent).toContain("Show 2 previous pull requests");
+    expect(cols(open)).toEqual([
+      "master",
+      "odoo/odoo#702",
+      "Port 702",
+      "x-18.0-fix-702-fw",
+      "To review",
+    ]);
+    expect(app.callsTo("/api/prs/review-status")).toHaveLength(0); // the user's own PRs
+    buttons(fold, "Show 2")[0].click();
+    await app.settle();
+    expect(groupRows("18.0-fix").map((r) => [cols(r)[0], cols(r)[4]])).toEqual([
+      ["18.0", "Merged"],
+      ["19.0", "Merged"],
+      ["master", "To review"],
+    ]);
   });
 
   it("lists mergebot forward-ports under the branch they were ported from", async () => {
@@ -204,13 +345,12 @@ describe("Branches & PRs screen — listing", () => {
         ],
       },
     });
-    expect(groupNames()).toEqual(["feat-a", "master", "local-only", "fix-fw"]);
-    // the source branch's own rows first, then its forward-ports
-    expect(groupRows("feat-a").map((r) => r.querySelector(".pr-link")?.textContent)).toEqual([
-      "#101",
-      undefined,
-      "#404",
-      "#505",
+    expect(groupNames()).toEqual(["master", "feat-a", "fix-fw", "local-only"]);
+    expect(groupRows("feat-a").map((r) => cols(r).slice(0, 2))).toEqual([
+      ["saas-19.1", "odoo/odoo#505"],
+      ["20.0", "odoo/odoo#404"],
+      ["master", "odoo/odoo#101"],
+      ["master", "odoo/enterprise"],
     ]);
   });
 
@@ -246,7 +386,7 @@ describe("Branches & PRs screen — listing", () => {
     await setSelect(repoSel, "");
     await setSelect(statusSel, "error");
     expect(groupNames()).toEqual(["remote-only"]);
-    await setSelect(statusSel, "blocked");
+    await setSelect(statusSel, "to_review");
     expect(groupNames()).toEqual(["feat-a"]);
 
     await setSelect(statusSel, "");
@@ -265,7 +405,7 @@ describe("Branches & PRs screen — listing", () => {
     )!;
     header.click();
     await app.settle();
-    expect(groupNames()).toEqual(["remote-only", "local-only", "master", "feat-a"]);
+    expect(groupNames()).toEqual(["local-only", "feat-a", "remote-only", "master"]);
   });
 
   it("Refresh reloads with the cache bypassed", async () => {
@@ -281,9 +421,9 @@ describe("Branches & PRs screen — listing", () => {
 describe("Branches & PRs screen — batch actions", () => {
   async function select(name: string): Promise<void> {
     const head = [...app.root.querySelectorAll(".rl-group-head")].find(
-      (h) => h.querySelector(".br-branch")?.textContent === name,
+      (h) => h.querySelector(".rl-group-label")?.textContent === name,
     )!;
-    head.querySelector<HTMLElement>(".br-branch")!.click();
+    head.querySelector<HTMLElement>(".rl-group-label")!.click();
     await app.settle();
   }
 
@@ -363,7 +503,7 @@ describe("Branches & PRs screen — batch actions", () => {
         .map((c) => (c.body as { number: number }).number)
         .sort(),
     ).toEqual([101, 202]);
-    expect(groupRows("feat-a")[0].querySelector(".pr-state")?.textContent).toBe("closed");
+    expect(cols(groupRows("feat-a")[0])[4]).toBe("Closed");
     expect(buttons(app.root, "Close")).toHaveLength(0);
   });
 
@@ -377,11 +517,18 @@ describe("Branches & PRs screen — batch actions", () => {
   });
 });
 
+const LINKS = ["Open on Mergebot", "Open on Runbot"];
+
 describe("Branches & PRs screen — row menu", () => {
-  it("a PR-only row offers just Close PR", async () => {
+  it("a PR-only row offers just its links and Close PR", async () => {
     app = await mount({ "/api/prs/close": { ok: true } });
-    const menu = await openMenu("remote-only", "community");
-    expect(menuItems(menu)).toEqual(["Close PR"]);
+    const menu = await openMenu("remote-only", "odoo");
+    expect(menuItems(menu)).toEqual([...LINKS, "Close PR"]);
+    const hrefs = [...menu.querySelectorAll<HTMLAnchorElement>("a")].map((a) => a.href);
+    expect(hrefs).toEqual([
+      "https://mergebot.odoo.com/odoo/odoo/pull/202",
+      "https://runbot.odoo.com/runbot/bundle/remote-only",
+    ]);
     buttons(menu, "Close PR")[0].click();
     await app.settle();
     expect(dialog()?.textContent).toContain("Close PR #202 in odoo/odoo?");
@@ -389,7 +536,7 @@ describe("Branches & PRs screen — row menu", () => {
     expect(app.callsTo("/api/prs/close")[0].body).toEqual({ repo: "odoo/odoo", number: 202 });
   });
 
-  it("a merged PR-only row has no menu", async () => {
+  it("a closed PR-only row offers just its links", async () => {
     app = await mount({
       "/api/prs": {
         repos: [
@@ -404,13 +551,19 @@ describe("Branches & PRs screen — row menu", () => {
     });
     const [statusSel] = [...app.root.querySelectorAll<HTMLSelectElement>("select")].slice(1);
     await setSelect(statusSel, "");
-    expect(groupRows("gone")[0].querySelector(".dash-kebab")).toBeNull();
+    expect(menuItems(await openMenu("gone", "odoo"))).toEqual(LINKS);
   });
 
   it("the checked-out base branch can't be checked out, pushed or deleted", async () => {
     app = await mount();
-    const menu = await openMenu("master", "community");
-    expect(menuItems(menu)).toEqual(["Commits", "Checkout", "Duplicate", "Delete"]);
+    const menu = await openMenu("master", "odoo");
+    expect(menuItems(menu)).toEqual([
+      "Open on Runbot",
+      "Commits",
+      "Checkout",
+      "Duplicate",
+      "Delete",
+    ]);
     const co = buttons(menu, "Checkout")[0];
     expect(co.disabled).toBe(true);
     expect(co.title).toBe("this branch is already checked out");
@@ -422,7 +575,14 @@ describe("Branches & PRs screen — row menu", () => {
     vi.stubGlobal("open", open);
     app = await mount();
     const menu = await openMenu("feat-a", "enterprise");
-    expect(menuItems(menu)).toEqual(["Commits", "Open PR", "Checkout", "Duplicate", "Delete"]);
+    expect(menuItems(menu)).toEqual([
+      "Open on Runbot",
+      "Commits",
+      "Open PR",
+      "Checkout",
+      "Duplicate",
+      "Delete",
+    ]);
     expect(buttons(menu, "Checkout")[0].title).toContain("working tree is dirty");
     buttons(menu, "Open PR")[0].click();
     await app.settle();
@@ -432,8 +592,15 @@ describe("Branches & PRs screen — row menu", () => {
 
   it("checks out a clean branch", async () => {
     app = await mount({ "/api/code/checkout": { results: [{ ok: true, branch: "feat-a" }] } });
-    const menu = await openMenu("feat-a", "community");
-    expect(menuItems(menu)).toEqual(["Commits", "Close PR", "Checkout", "Duplicate", "Delete"]);
+    const menu = await openMenu("feat-a", "odoo");
+    expect(menuItems(menu)).toEqual([
+      ...LINKS,
+      "Commits",
+      "Close PR",
+      "Checkout",
+      "Duplicate",
+      "Delete",
+    ]);
     buttons(menu, "Checkout")[0].click();
     await app.settle();
     expect(app.callsTo("/api/code/checkout")[0].body).toMatchObject({
@@ -443,7 +610,7 @@ describe("Branches & PRs screen — row menu", () => {
 
   it("pushes a local-only branch after confirming", async () => {
     app = await mount({ "/api/code/branch/push": { ok: true } });
-    const menu = await openMenu("local-only", "community");
+    const menu = await openMenu("local-only", "odoo");
     expect(menuItems(menu)).toEqual(["Commits", "Push", "Checkout", "Duplicate", "Delete"]);
     buttons(menu, "Push")[0].click();
     await app.settle();
@@ -457,7 +624,7 @@ describe("Branches & PRs screen — row menu", () => {
 
   it("duplicates a branch under the typed name (and ignores an empty name)", async () => {
     app = await mount({ "/api/code/branches/create": { results: [{ ok: true, name: "x" }] } });
-    let menu = await openMenu("local-only", "community");
+    let menu = await openMenu("local-only", "odoo");
     buttons(menu, "Duplicate")[0].click();
     await app.settle();
     const input = dialog()!.querySelector<HTMLInputElement>("input[type=text]")!;
@@ -471,7 +638,7 @@ describe("Branches & PRs screen — row menu", () => {
       ],
     });
 
-    menu = await openMenu("local-only", "community");
+    menu = await openMenu("local-only", "odoo");
     buttons(menu, "Duplicate")[0].click();
     await app.settle();
     const input2 = dialog()!.querySelector<HTMLInputElement>("input[type=text]")!;
@@ -488,7 +655,7 @@ describe("Branches & PRs screen — row menu", () => {
         commits: [{ sha: "deadbeef", subject: "[FIX] something", date: iso(1), author: "me" }],
       },
     });
-    const menu = await openMenu("feat-a", "community");
+    const menu = await openMenu("feat-a", "odoo");
     buttons(menu, "Commits")[0].click();
     await app.settle();
     expect(document.body.textContent).toContain("community · feat-a");
@@ -514,7 +681,7 @@ describe("Branches & PRs screen — row menu", () => {
         ],
       },
     );
-    const menu = await openMenu("feat-a", "community");
+    const menu = await openMenu("feat-a", "odoo");
     buttons(menu, "Delete")[0].click();
     await app.settle();
     expect(dialog()?.textContent).toContain('Force-delete "feat-a" in community locally.');
@@ -547,12 +714,10 @@ describe("Branches & PRs screen — row menu", () => {
     await clickDialog("OK");
     // the local community branch is gone: its (now closed) PR stays as a PR-only row
     const rows = groupRows("feat-a");
-    expect(rows.map((r) => r.querySelector(".brg-repo")?.textContent)).toEqual([
-      "enterprise",
-      "community",
+    expect(rows.map((r) => [cols(r)[1], cols(r)[4]])).toEqual([
+      ["odoo/odoo#101", "Closed"],
+      ["odoo/enterprise", "—"],
     ]);
-    expect(rows[1].querySelector(".brg-repo .dim")).not.toBeNull();
-    expect(rows[1].querySelector(".pr-state")?.textContent).toBe("closed");
   });
 
   it("a busy sub-workspace ticked along with its parent is kept, not deleted", async () => {
@@ -578,7 +743,7 @@ describe("Branches & PRs screen — row menu", () => {
         ],
       },
     );
-    const menu = await openMenu("feat-a", "community");
+    const menu = await openMenu("feat-a", "odoo");
     buttons(menu, "Delete")[0].click();
     await app.settle();
     const boxes = [...dialog()!.querySelectorAll<HTMLLabelElement>("label.edit-check")];
@@ -601,7 +766,7 @@ describe("Branches & PRs screen — row menu", () => {
 
   it("cancelling the single-row delete sends nothing", async () => {
     app = await mount();
-    const menu = await openMenu("local-only", "community");
+    const menu = await openMenu("local-only", "odoo");
     buttons(menu, "Delete")[0].click();
     await app.settle();
     await clickDialog("Discard");

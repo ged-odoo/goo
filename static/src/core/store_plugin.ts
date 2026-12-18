@@ -357,8 +357,10 @@ export class StorePlugin extends Plugin {
     if (rec) rec.branches.set((rec.branches() || []).filter((b) => b.name !== name));
   }
 
-  // mark a PR closed in the view after closing it, without a refetch
+  // mark a PR closed in the view (GitHub's state and mergebot's) after closing it,
+  // without a refetch
   closePr(github: string, number: number): void {
+    this.mergeMergebot({ [`${github}#${number}`]: "closed" }, {}, {});
     for (const rec of this.orm.records(PrRepo)) {
       if (rec.github() !== github) continue;
       rec.prs.set(

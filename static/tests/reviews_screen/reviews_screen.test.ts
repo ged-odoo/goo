@@ -34,7 +34,8 @@ const groupNames = (): string[] =>
 const button = (root: ParentNode, label: string): HTMLButtonElement =>
   [...root.querySelectorAll<HTMLButtonElement>("button")].find((b) => text(b) === label)!;
 // a row's Version / Repo / PR / Branch / Status cells, as text
-const cols = (row: HTMLElement): string[] => [...row.querySelectorAll("td")].slice(0, 5).map(text);
+const cols = (row: HTMLElement): string[] =>
+  [...row.querySelectorAll("td:not(.pr-updated)")].slice(0, 5).map(text);
 const kebab = (row: HTMLElement): HTMLButtonElement =>
   row.querySelector<HTMLButtonElement>(".dash-kebab")!;
 // a task's "Show N previous pull requests" button
@@ -108,7 +109,7 @@ describe("Reviews screen — the queue", () => {
         };
       },
     });
-    expect(app.root.querySelectorAll("thead th").length).toBe(6); // no CI column
+    expect(app.root.querySelectorAll("thead th").length).toBe(7); // no CI column
     const pill = (row: HTMLElement) => row.querySelector<HTMLElement>(".rev-status .rev-ci");
     const pills = (row: HTMLElement) =>
       [...row.querySelectorAll(".rev-status > *")].map((el) => [el.className, text(el)]);
@@ -448,6 +449,41 @@ describe("Reviews screen — the queue", () => {
     expect(asked).toBeLessThan(8);
     await app.settle();
     expect(app.callsTo("/api/prs/info")).toHaveLength(asked);
+  });
+
+  it("shows each PR's last update, sorting tasks by their latest one on demand", async () => {
+    const daysAgo: Record<number, number> = { 1: 5, 2: 2, 3: 20, 30: 1, 4: 3 };
+    app = await mount({
+      "/api/prs/info": (body: unknown) => ({
+        prs: PR_INFO.prs
+          .filter((p) =>
+            (body as { prs: PrRef[] }).prs.some(
+              (r) => r.github === p.github && r.number === p.number,
+            ),
+          )
+          .map((p) => ({
+            ...p,
+            updated_at: new Date(Date.now() - daysAgo[p.number] * 24 * 3600 * 1000).toISOString(),
+          })),
+      }),
+    });
+    expect(
+      [...groupRows("18.0-task-x")].map((r) => text(r.querySelector("td.pr-updated")!)),
+    ).toEqual(["5d ago", "2d ago"]);
+    const sort = () =>
+      click(
+        [...app.root.querySelectorAll<HTMLElement>(".pr-list th")].find((th) =>
+          text(th).startsWith("Last update"),
+        )!,
+      );
+    const tracked = ["18.0-task-x", "17.0-fix-y", "ext-branch"];
+    expect(groupNames()).toEqual(tracked);
+    await sort(); // latest first: 17.0-fix-y by its forward port
+    expect(groupNames()).toEqual(["17.0-fix-y", "18.0-task-x", "ext-branch"]);
+    await sort();
+    expect(groupNames()).toEqual(["ext-branch", "18.0-task-x", "17.0-fix-y"]);
+    await sort(); // back to the order they were tracked in
+    expect(groupNames()).toEqual(tracked);
   });
 
   it("filters tasks by status (a task stays when any of its PRs matches)", async () => {
@@ -882,10 +918,10 @@ describe("Reviews screen — untracking", () => {
     );
     await click(groupHead("17.0-fix-y").querySelector<HTMLButtonElement>(".dash-kebab")!);
     expect(menuItems()).toEqual([
+      "Open on Mergebot",
+      "Open on Runbot",
       "Create workspace",
       "Review",
-      "Open on GitHub",
-      "Open on mergebot",
       "Untrack",
     ]);
     await clickMenu("Untrack");
@@ -927,7 +963,7 @@ describe("Reviews screen — untracking", () => {
   it("untracking one PR of a multi-repo task asks for that task's group", async () => {
     app = await mount();
     await click(groupHead("18.0-task-x").querySelector<HTMLButtonElement>(".dash-kebab")!);
-    // ambiguous which PR to open for a multi-PR task: no Open on GitHub/mergebot
+    // ambiguous which PR to open for a multi-PR task: no links
     expect(menuItems()).toEqual(["Create workspace", "Review", "Untrack"]);
     await clickMenu("Untrack");
     expect(text(dialog()?.querySelector(".dialog-title"))).toBe("Untrack unmerged PRs?");
@@ -942,18 +978,12 @@ describe("Reviews screen — untracking", () => {
 });
 
 describe("Reviews screen — row menus", () => {
-  it("links a tracked PR to GitHub, mergebot and runbot; untracking is the task's", async () => {
+  it("links a tracked PR to mergebot and runbot; untracking is the task's", async () => {
     app = await mount();
     await click(kebab(groupRows("ext-branch")[0]));
-    expect(menuItems()).toEqual([
-      "Create workspace",
-      "Open on GitHub",
-      "Open on mergebot",
-      "Open on runbot",
-    ]);
-    expect(menuHref("Open on GitHub")).toBe("https://github.com/other/lib/pull/4");
-    expect(menuHref("Open on mergebot")).toContain("/other/lib/pull/4");
-    expect(menuHref("Open on runbot")).toBe("https://runbot.odoo.com/runbot/bundle/ext-branch");
+    expect(menuItems()).toEqual(["Open on Mergebot", "Open on Runbot", "Create workspace"]);
+    expect(menuHref("Open on Mergebot")).toContain("/other/lib/pull/4");
+    expect(menuHref("Open on Runbot")).toBe("https://runbot.odoo.com/runbot/bundle/ext-branch");
   });
 
   it("Create workspace explains when the PR's repo has no local checkout", async () => {
@@ -991,14 +1021,12 @@ describe("Reviews screen — row menus", () => {
     app = await mount({ "/api/prs/r-plus": { ok: true } });
     await click(kebab(groupRows("17.0-fix-y")[1]));
     expect(menuItems()).toEqual([
+      "Open on Mergebot",
+      "Open on Runbot",
       "Create workspace",
-      "Open on GitHub",
-      "Open on mergebot",
-      "Open on runbot",
       "Send r+",
     ]);
-    expect(menuHref("Open on GitHub")).toBe("https://github.com/odoo/odoo/pull/30");
-    expect(menuHref("Open on runbot")).toBe(
+    expect(menuHref("Open on Runbot")).toBe(
       "https://runbot.odoo.com/runbot/bundle/18.0-17.0-fix-y-fw",
     );
     await clickMenu("Send r+");

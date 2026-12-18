@@ -83,10 +83,13 @@ export const mergebotRoute =
   (mb: MergebotReply = MERGEBOT) =>
   (body: unknown) => {
     const keys = askedKeys(body);
+    const states = pick(mb.states, keys);
+    // a PR whose page was read always has a matrix, empty without later branches
+    const none = Object.fromEntries(Object.keys(states).map((k) => [k, []]));
     return {
-      states: pick(mb.states, keys),
+      states,
       details: pick(mb.details, keys),
-      forward_ports: pick(mb.forward_ports, keys),
+      forward_ports: { ...none, ...pick(mb.forward_ports, keys) },
     };
   };
 

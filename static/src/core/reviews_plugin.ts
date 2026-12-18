@@ -1,9 +1,9 @@
-// Reviews screen: a user-curated watchlist of other people's PRs to review,
-// r+, and follow through to merge (config.reviews — see config_models.ts's
-// Settings.reviews). r+/forward-port status is NOT duplicated here — it comes
-// straight from the shared CodePlugin/mergebot store, same as Branches & PRs.
-// This plugin only owns the two things unique to Reviews: full PR metadata for
-// explicit {github, number} pairs, and "have I reviewed this" per pair — both
+// The Reviews watchlist: other people's PRs to review, r+, and follow through to
+// merge (config.reviews — see config_models.ts's Settings.reviews). r+/forward-port
+// status is NOT duplicated here — it comes straight from the shared
+// CodePlugin/mergebot store. This plugin only owns full PR metadata for explicit
+// {github, number} pairs (also read by Branches & PRs, for its forward ports) and
+// "have I reviewed this" per pair — both
 // cached (idb.ts): shown at once on load, re-asked once per session (a closed
 // PR's info is final — mergebot closes the PRs it merges — so only an explicit
 // Refresh re-asks it).
