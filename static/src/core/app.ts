@@ -21,8 +21,7 @@ import { StorePlugin } from "./store_plugin.ts";
 import { WorkspacePlugin } from "./workspace_plugin.ts";
 import { UpdatePlugin } from "./update_plugin.ts";
 import { BranchesScreen } from "../branches_screen/branches.ts";
-import { DirtyMenu, ICONS, NAV, m, mergedTabIds } from "./common.ts";
-import type { NavItem } from "./common.ts";
+import { DirtyMenu, ICONS, m, visibleNav } from "./common.ts";
 import { ConfigScreen } from "../config_screen/config.ts";
 import { DatabasesScreen } from "../databases_screen/databases.ts";
 import { EventLog, ActivityBar } from "./event_log.ts";
@@ -270,24 +269,8 @@ export class Sidebar extends Component {
     return `${tip} — click to update goo`;
   }
 
-  // sidebar tabs from config (order + visibility, see TabsEditor); falls back to
-  // the built-in NAV. Unknown configured ids are dropped; NAV tabs missing from
-  // config slot in at their natural position (see mergedTabIds); Config is always
-  // kept, hidden tabs are filtered out.
   get nav() {
-    const meta: Record<string, NavItem> = Object.fromEntries(NAV.map((n) => [n.id, n]));
-    const configured = this.config.config.tabs;
-    // config wins; an unconfigured tab defaults to visible, EXCEPT opt-in tabs (e.g.
-    // Worktrees) which stay hidden until enabled in the Tabs editor. Config is always shown.
-    const cfg = Object.fromEntries((configured || []).map((t) => [t.id, t]));
-    const shown = (id: string) =>
-      id === "config" || (cfg[id] ? cfg[id].visible !== false : !meta[id].optIn);
-    if (!configured || !configured.length) return NAV.filter((n) => shown(n.id));
-    const out = mergedTabIds(configured)
-      .filter((id) => shown(id))
-      .map((id) => meta[id]);
-    if (!out.some((n) => n.id === "config")) out.push(meta.config);
-    return out;
+    return visibleNav(this.config.config.tabs);
   }
 
   icon(s: string) {

@@ -695,6 +695,46 @@ describe("Code tab — forward ports", () => {
 });
 
 describe("Code tab — worktree workspace", () => {
+  it("describes the commit of a detached checkout, with no branch to push or rebase", async () => {
+    await mountCode({
+      ws: workspace({
+        id: "w9",
+        location: "worktree",
+        category: "review",
+        worktree: { dir: "/wt/18.0-feat" },
+        checkouts: [{ repo: "community", branch: "18.0-feat" }],
+      }),
+      repos: {
+        community: { current: "master", branches: [branch("master")] },
+        "w9:community": {
+          current: "(detached)",
+          head_sha: "abc123",
+          head_subject: "reviewed commit",
+          head_date: "2026-01-01T00:00:00Z",
+          behind: 3,
+          // the user's own branch of that name, elsewhere
+          branches: [branch("18.0-feat", { subject: "my unpushed work" })],
+        },
+      },
+      routes: {
+        "/api/code/log": { commits: [{ sha: "abc123", subject: "reviewed commit" }] },
+        "/api/code/rebase-status": { in_progress: false },
+        "/api/code/commit/diff": { diff: "" },
+      },
+    });
+    const c = card(app.root, "community");
+    expect(c.querySelector(".ws-co-badge")!.textContent).toBe("detached");
+    expect(c.querySelector(".ws-commit")!.textContent).toContain("reviewed commit");
+    expect(c.querySelector(".ws-missing")).toBeNull();
+    expect(c.querySelector(".ws-rebase-inline")).toBeNull();
+    expect(toolbar("Fetch & rebase all").disabled).toBe(true);
+    expect(toolbar("Push all").disabled).toBe(true);
+    await openMenu("community");
+    expect(mustText(c, "Push").disabled).toBe(true);
+    await click(mustText(c, "See commits"));
+    expect(app.callsTo("/api/code/log")[0].body).toMatchObject({ ref: "HEAD", base: "18.0" });
+  });
+
   it("reads and acts on the worktree's own checkout, not the main one", async () => {
     const ws = workspace({
       id: "w9",

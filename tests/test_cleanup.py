@@ -18,10 +18,10 @@ _state_dir = tempfile.TemporaryDirectory()
 
 
 def setUpModule():
-    # run() logs to ~/.local/state/goo/cleanup.log: keep the fixtures' fake
+    # run() logs to .logs/cleanup.log: keep the fixtures' fake
     # "deleting …" lines out of the user's real cleanup log
     patches = [
-        unittest.mock.patch.object(cleanup, "STATE_DIR", _state_dir.name),
+        unittest.mock.patch.object(cleanup, "LOG_DIR", _state_dir.name),
         unittest.mock.patch.object(
             cleanup, "LOG_PATH", os.path.join(_state_dir.name, "cleanup.log")
         ),
@@ -376,6 +376,29 @@ class DeleteTest(unittest.TestCase):
             [unittest.mock.call("/fs/feature_db"), unittest.mock.call("/wt/feature")]
         )
         forget.assert_called_once_with("w1")
+
+    def test_the_branch_of_a_detached_worktree_is_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            main, wt = os.path.join(tmp, "main"), os.path.join(tmp, "wt")
+
+            def git(cwd, *args):
+                return subprocess.run(
+                    ["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                ).stdout.strip()
+
+            os.mkdir(main)
+            git(main, "init", "-q")
+            git(main, "commit", "-q", "--allow-empty", "-m", "base")
+            git(main, "branch", "17.0-feature-jpp")
+            git(main, "worktree", "add", "-q", "--detach", os.path.join(wt, "community"))
+            target = {**delete_ws(db=None), "worktree": {"dir": wt}}
+            with unittest.mock.patch.object(cleanup.CLAUDE, "forget"):
+                cleanup._delete(target, {"community": {"path": main}}, {}, dry_run=False)
+            self.assertFalse(os.path.exists(wt))
+            self.assertTrue(git(main, "branch", "--list", "17.0-feature-jpp"))
 
     def test_no_db_skips_dropdb_and_filestore_but_still_removes_worktree(self):
         with (

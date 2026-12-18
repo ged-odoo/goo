@@ -122,6 +122,7 @@ describe("Claude chat", () => {
       cwd: "/home/odoo/work-trees/wt1/community",
       addDirs: ["/home/odoo/work-trees/wt1/enterprise"],
       review: false,
+      branch: "master-wt1",
     });
     expect(textarea().value).toBe("");
     expect(messages()).toEqual(["cmsg cmsg-user: add a test"]);

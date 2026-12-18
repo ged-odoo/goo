@@ -317,6 +317,10 @@ export const repoUrls = {
   pullRequest(github: string, number: number): string {
     return `https://github.com/${github}/pull/${number}`;
   },
+  // the runbot bundle of a branch (every repo's branch of that name)
+  runbotBundle(branch: string): string {
+    return `https://runbot.odoo.com/runbot/bundle/${encodeURIComponent(branch)}`;
+  },
 };
 
 export class Workspace extends Model {

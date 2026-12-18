@@ -1,18 +1,18 @@
-// Reviews screen: a user-curated watchlist of other people's PRs to review,
-// r+, and follow through to merge (config.reviews — see config_models.ts's
-// Settings.reviews). r+/forward-port status is NOT duplicated here — it comes
-// straight from the shared CodePlugin/mergebot store, same as Branches & PRs.
-// This plugin only owns the two things unique to Reviews: full PR metadata for
-// explicit {github, number} pairs, and "have I reviewed this" per pair — both
+// The Reviews watchlist: other people's PRs to review, r+, and follow through to
+// merge (config.reviews — see config_models.ts's Settings.reviews). r+/forward-port
+// status is NOT duplicated here — it comes straight from the shared
+// CodePlugin/mergebot store. This plugin only owns full PR metadata for explicit
+// {github, number} pairs (also read by Branches & PRs, for its forward ports) and
+// "have I reviewed this" per pair — both
 // cached (idb.ts): shown at once on load, re-asked once per session (a closed
 // PR's info is final — mergebot closes the PRs it merges — so only an explicit
 // Refresh re-asks it).
 
-import { cacheGet, cachePut } from "../core/idb.ts";
-import { errorMessage, postJSON } from "../core/utils.ts";
-import type { PrRef } from "../core/code_plugin.ts";
-import type { Config, ConfigInput } from "../core/config.ts";
-import type { PullRequestWire } from "../core/models.ts";
+import { cacheGet, cachePut } from "./idb.ts";
+import { errorMessage, postJSON } from "./utils.ts";
+import type { PrRef } from "./code_plugin.ts";
+import type { Config, ConfigInput } from "./config.ts";
+import type { PullRequestWire } from "./models.ts";
 
 import { Plugin, signal } from "@odoo/owl";
 
@@ -204,12 +204,14 @@ export class ReviewsPlugin extends Plugin {
   // of author — reuses the same GITHUB.prs_for_branches lookup Branches & PRs uses
   // to resolve forward-port/colleagues' PRs. Also seeds prInfo with the full
   // result, so a caller that tracks these doesn't re-fetch them by number right
-  // after. Returns [] on failure (never throws).
-  async findSiblings(branches: BranchRef[]): Promise<SiblingPr[]> {
+  // after. `force` bypasses the server's cache (which holds "no PR" too). Returns []
+  // on failure (never throws).
+  async findSiblings(branches: BranchRef[], force = false): Promise<SiblingPr[]> {
     if (!branches.length) return [];
     try {
       const res = await postJSON<{ prs?: SiblingPr[] }>("/api/prs/for-branches", {
         branches,
+        ...(force && { refresh: true }),
       });
       const prs = res.prs || [];
       if (prs.length) {

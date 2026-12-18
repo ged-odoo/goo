@@ -69,6 +69,9 @@ export interface CreateWorktreeSpec {
   parent?: string;
   createVenv?: boolean;
   forkRepos?: Set<string>; // repo ids to fork fresh (the rest attach an existing branch)
+  // check every repo out detached at its startPointByRepo, without creating or
+  // checking out any branch
+  detach?: boolean;
   select?: boolean;
 }
 
@@ -383,6 +386,7 @@ export class WorkspacePlugin extends Plugin {
     parent = "",
     createVenv = false,
     forkRepos = new Set(),
+    detach = false,
     select = true,
   }: CreateWorktreeSpec): Promise<string | false> {
     if (!checkouts || !checkouts.length)
@@ -429,6 +433,7 @@ export class WorkspacePlugin extends Plugin {
               mainPath: g.pathByRepo[repo] || "",
               pull_remote: g.pullRemoteByRepo[repo],
               worktreePath: `${dir}/${repo}`,
+              ...(detach && { detach }),
             }
           : {
               repo,
@@ -436,6 +441,7 @@ export class WorkspacePlugin extends Plugin {
               mainPath: g.pathByRepo[repo] || "",
               pull_remote: g.pullRemoteByRepo[repo],
               worktreePath: `${dir}/${repo}`,
+              ...(detach && { detach, startPoint: startPointByRepo[repo] }),
             },
       )
       .filter((r) => r.mainPath);
@@ -604,10 +610,8 @@ export class WorkspacePlugin extends Plugin {
 
   // the actual cleanup (backend worktree removal + optional db drop + config/local
   // bookkeeping) — shared by the interactive `remove` (after its own confirm dialog)
-  // and the silent cascade (no confirm, no dropDb prompt — a db drop wasn't
-  // explicitly asked for a cascaded child, matching the interactive default of
-  // leaving it alone unless the checkbox was ticked). Returns false (kept) on
-  // failure, true on success.
+  // and removeSilently (no confirm; the cascade leaves the db alone, as it wasn't
+  // explicitly asked for a child). Returns false (kept) on failure, true on success.
   async _removeCleanup(tgt: WorkspaceLike, { dropDb = false } = {}): Promise<boolean> {
     if (!(await this._removeWorktree(tgt, { dropDb }))) return false;
     this._forget(tgt);
@@ -702,10 +706,20 @@ export class WorkspacePlugin extends Plugin {
     this._forget(tgt);
   }
 
-  // silent per-child removal the cascade drives — no confirm, no dropDb prompt
-  async removeSilently(tgt: WorkspaceLike): Promise<boolean> {
+  // removal without a confirm, for the cascade and for untracked reviews: nothing is
+  // removed while the workspace's server runs. `dropDb` also drops its database,
+  // unless it's shared with another workspace or the main server runs on it.
+  async removeSilently(tgt: WorkspaceLike, { dropDb = false } = {}): Promise<boolean> {
     if (this.running(tgt)) return false;
-    return this._removeCleanup(tgt, { dropDb: false });
+    return this._removeCleanup(tgt, { dropDb: dropDb && !this._dbUsedElsewhere(tgt) });
+  }
+
+  _dbUsedElsewhere({ id, db }: WorkspaceLike): boolean {
+    const main = this.store.server("main");
+    return (
+      (!!main && main.state !== "stopped" && main.db === db) ||
+      (this.config.config.workspaces || []).some((w) => w.id !== id && w.db === db)
+    );
   }
 
   _notifyKept(skipped: WorkspaceConfig[]): void {

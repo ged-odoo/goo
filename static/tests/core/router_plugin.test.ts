@@ -1,31 +1,44 @@
 import { describe, expect, it } from "vitest";
+import type { TabConfig } from "../../src/core/config.ts";
+import { ConfigPlugin } from "../../src/core/config_plugin.ts";
 import { RouterPlugin } from "../../src/core/router_plugin.ts";
-import { NO_MANAGER } from "../helpers/plugin.ts";
+import { createPluginHarness } from "../helpers/plugin_harness.ts";
 
-// RouterPlugin has no usePlugin() dependencies, so it can be constructed
-// directly without the plugin harness — its field initializer reads
-// location.hash synchronously via _fromHash().
-describe("RouterPlugin's hash -> section resolution (_fromHash)", () => {
+// a router over a config holding these sidebar tabs (the only part of it read)
+function router(tabs?: TabConfig[]) {
+  return createPluginHarness([[ConfigPlugin, { config: { tabs } }]]).start(RouterPlugin);
+}
+
+describe("RouterPlugin's hash -> section resolution", () => {
   it("maps a retired section id through ALIASES to its successor", () => {
     location.hash = "#prs";
-    expect(new RouterPlugin(NO_MANAGER).section()).toBe("branches");
+    expect(router().section()).toBe("branches");
     location.hash = "#reviews";
-    expect(new RouterPlugin(NO_MANAGER).section()).toBe("branches");
+    expect(router().section()).toBe("branches");
     location.hash = "#dashboard";
-    expect(new RouterPlugin(NO_MANAGER).section()).toBe("workspaces");
+    expect(router().section()).toBe("workspaces");
     location.hash = "#targets";
-    expect(new RouterPlugin(NO_MANAGER).section()).toBe("config");
+    expect(router().section()).toBe("config");
   });
 
   it("passes through a valid, non-aliased section id unchanged", () => {
     location.hash = "#databases";
-    expect(new RouterPlugin(NO_MANAGER).section()).toBe("databases");
+    expect(router().section()).toBe("databases");
   });
 
-  it("falls back to workspaces for an unknown or empty hash", () => {
+  it("falls back to the first sidebar tab for an unknown or empty hash", () => {
     location.hash = "#not-a-real-section";
-    expect(new RouterPlugin(NO_MANAGER).section()).toBe("workspaces");
+    expect(router().section()).toBe("workspaces");
     location.hash = "";
-    expect(new RouterPlugin(NO_MANAGER).section()).toBe("workspaces");
+    expect(router().section()).toBe("workspaces");
+    // reordered: the first visible tab, skipping hidden ones
+    const tabs = [
+      { id: "workspaces", visible: false },
+      { id: "databases", visible: true },
+      { id: "branches", visible: true },
+    ];
+    expect(router(tabs).section()).toBe("databases");
+    location.hash = "#not-a-real-section";
+    expect(router(tabs).section()).toBe("databases");
   });
 });

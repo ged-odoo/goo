@@ -35,8 +35,9 @@ export interface PullRequestWire {
   updated_at?: string;
   ci?: CiRollup | null;
   external?: boolean; // tracked PRs: authored by someone outside the repo's org
-  base?: string; // tracked PRs: the target branch
-  head_repo?: string; // tracked PRs: the "owner/name" repo the head branch lives in
+  base?: string; // the target branch
+  head_repo?: string; // the "owner/name" repo the head branch lives in
+  conflicting?: boolean; // tracked PRs: GitHub says it conflicts with its base
 }
 
 // the normalized client-side PR (PullRequest.from)
@@ -49,6 +50,8 @@ export interface PullRequest {
   state: string; // open | closed | merged
   draft: boolean;
   branch: string;
+  base: string; // the target branch
+  headRepo: string; // the "owner/name" repo the head branch lives in
   relation: string; // authored | head
   createdAt: string;
   updatedAt: string;
@@ -71,6 +74,8 @@ export const PullRequest = {
       state: (raw.state || "").toLowerCase(), // open | closed | merged
       draft: !!raw.draft,
       branch: raw.branch || "",
+      base: raw.base || "",
+      headRepo: raw.head_repo || "",
       relation: raw.relation || "", // authored | head
       createdAt: raw.created_at || "",
       updatedAt: raw.updated_at || "",

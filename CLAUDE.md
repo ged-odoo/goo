@@ -38,6 +38,9 @@ watch` rebuilds on change. Rebuild + commit `static/dist/app.js` whenever you ed
     checkout live). `update.py` — the goo self-update git probes. `claude.py` — the
     Claude chat (`ClaudeManager`) and its persisted reviews. The process subsystem
     owns its own inherent process side-effects. New modules never import `server`.
+  - `logfile.py` — tees the server's stdout/stderr into `.logs/goo.log` (git-ignored,
+    rotated past 5 MB to `goo.log.1`; `cleanup.log` lives there too), set up by `main()`
+    once the CLI modes are ruled out. Read it to debug a running goo.
   - `effects.py` — the IO seam: the one place raw subprocess / network / filesystem
     happen (`run`, `http_get`, `read_text`/`list_dir`/`read_json_file`/…,
     `log_request`). Fake this in tests.
@@ -92,12 +95,14 @@ watch` rebuilds on change. Rebuild + commit `static/dist/app.js` whenever you ed
   - `core/` — the application basics everything builds on: the shared plugins (state/action
     layer — `config_plugin`, `store_plugin`, `server_plugin`, `code_plugin`, `dialog_plugin`,
     `event_log_plugin`, `router_plugin`, `workspace_plugin`, `database_plugin`,
-    `tests_plugin`, `update_plugin`), the owl-orm models (`config_models`,
+    `tests_plugin`, `update_plugin`, `reviews_plugin`), the owl-orm models (`config_models`,
     `observed_models`, `runtime_models`) + wire normalizers (`models.ts`), the shared UI
     (`common.ts` — `appBus`/`ICONS`/`m`/`NAV` + reusable widgets — `menus.ts`, `dialogs.ts`,
     `terminal.ts`, `recordset.ts` (the generic `RecordList` — flat or grouped-by-field with
-    group-header slot/actions, collapsible groups, rich `component` cells; the Branches & PRs
-    screen is its first consumer), `panel.ts` (the shared screen-header `Panel`, title + five
+    group-header slot/actions, collapsible groups, rich `component` cells), `pr_list.ts`
+    (the PR list Branches & PRs and Reviews share: rows per task with their forward ports,
+    columns, status filter, Refresh, row links — a screen only supplies its rows and own
+    actions), `panel.ts` (the shared screen-header `Panel`, title + five
     slots: title-extra/top-middle/top-right/bottom-left/bottom-right), the `event_log.ts` panel,
     and `app.ts` = `Topbar`/`Sidebar`/
     `App` + the `SCREENS` registry, which `main.ts` imports), and the leaf libs `config.ts`,
@@ -109,15 +114,14 @@ watch` rebuilds on change. Rebuild + commit `static/dist/app.js` whenever you ed
     `branches_screen/`, `todo_screen/`, `databases_screen/`,
     `memory_screen/`, `config_screen/`, `ci_screen/`, `reviews_screen/`): each holds its screen component; some also hold a dedicated plugin
     (`workspaces_screen/claude_plugin.ts`,
-    `memory_screen/memory_plugin.ts`, `ci_screen/ci_plugin.ts`,
-    `reviews_screen/reviews_plugin.ts`). `workspaces_screen/` is the primary surface — the
+    `memory_screen/memory_plugin.ts`, `ci_screen/ci_plugin.ts`). `workspaces_screen/` is the primary surface — the
     master-detail Workspaces screen, split one file per component: `workspaces.ts`
     (the screen/list), `code_pane.ts` (the Code tab), `history.ts` (`CommitHistory`,
     the reorder/squash/drop commit editor), `claude_chat.ts`, the other tab panes
     (`panes.ts`), the New workspace dialog (`create_dialog.ts` — source picker +
     two-column form, with its branch combobox) + the shared create/delete flows
     (`dialogs.ts` — source loading, creation, deletion).
-    `branches_screen/` is the merged **Branches & PRs** screen (one RecordList grouped by
+    `branches_screen/` is the merged **Branches & PRs** screen (one `core/pr_list.ts` list grouped by
     branch name: local branches + their PRs, plus PR-only rows for authored PRs with no
     local branch; the old separate PRs screen and the PR-review feature are retired —
     `#prs`/`#reviews` alias to `#branches`). `reviews_screen/` is a different, live feature:

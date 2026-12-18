@@ -22,6 +22,10 @@ export interface BranchInfo {
   synced: boolean; // the local tip is what's on the remote
 }
 
+// `current` of a checkout with a detached HEAD, and the name of the entry its HEAD
+// commit gets in a worktree's `branches` (StorePlugin.mergeWorktreeRepoStatus)
+export const DETACHED = "(detached)";
+
 // one repo's branch state as /api/branches sends it (snake_case); `fetchedAt` is
 // stamped client-side (the request-start time) when the caller has one
 export interface RepoStatusWire {

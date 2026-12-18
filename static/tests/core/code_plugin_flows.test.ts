@@ -620,14 +620,23 @@ describe("branch / PR mutations", () => {
     expect(errors).toEqual([]);
   });
 
-  it("postRPlus logs success, or logs + reports a failure", async () => {
-    const be = backend({ "/api/prs/r-plus": {} });
-    const { plugin, log, errors } = makePlugin();
+  it("postRPlus logs success and refreshes the PR's mergebot state, or logs + reports a failure", async () => {
+    const be = backend({
+      "/api/prs/r-plus": {},
+      "/api/mergebot": { states: { "odoo/odoo#5": "ready" }, forward_ports: { "odoo/odoo#5": [] } },
+    });
+    const { plugin, store, log, errors } = makePlugin();
+    store.mergeMergebot({ "odoo/odoo#5": "opened" }, {}, { "odoo/odoo#5": [] });
     expect(await plugin.postRPlus("odoo/odoo", 5)).toBe(true);
     expect(be.to("/api/prs/r-plus")[0].body).toEqual({ repo: "odoo/odoo", number: 5 });
     expect(log).toContain("posted @robodoo r+ on PR #5 (odoo/odoo)");
-    backend({ "/api/prs/r-plus": new Fail("forbidden") });
+    expect(be.to("/api/mergebot").map((c) => c.body)).toEqual([
+      { prs: [{ github: "odoo/odoo", number: 5 }], refresh: true },
+    ]);
+    expect(plugin.mergebot()["odoo/odoo#5"]).toBe("ready");
+    const failed = backend({ "/api/prs/r-plus": new Fail("forbidden") });
     expect(await plugin.postRPlus("odoo/odoo", 5)).toBe(false);
+    expect(failed.to("/api/mergebot")).toEqual([]);
     expect(log).toContain("posting r+ failed: odoo/odoo#5 — forbidden");
     expect(errors).toEqual([["Post r+ failed", "forbidden"]]);
   });

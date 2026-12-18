@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
-import { ReviewsPlugin } from "../../src/reviews_screen/reviews_plugin.ts";
+import { ReviewsPlugin } from "../../src/core/reviews_plugin.ts";
 import type { ReviewEntry } from "../../src/core/config.ts";
 import { NO_MANAGER } from "../helpers/plugin.ts";
 import { cacheGet, cachePut } from "../../src/core/idb.ts";

@@ -8,7 +8,7 @@ import { StorePlugin } from "./store_plugin.ts";
 import { EventLogPlugin } from "./event_log_plugin.ts";
 import { DialogPlugin } from "./dialog_plugin.ts";
 import { cacheGet, cachePut } from "./idb.ts";
-import { postJSON } from "./utils.ts";
+import { errorMessage, postJSON } from "./utils.ts";
 import type { PostJSONError } from "./utils.ts";
 import { PullRequest, branchKey } from "./models.ts";
 import type { PullRequestWire } from "./models.ts";
@@ -789,11 +789,14 @@ export class CodePlugin extends Plugin {
     );
   }
 
+  // post "@robodoo r+" on a PR, then refresh its mergebot status
   async postRPlus(github: string, number: number): Promise<boolean> {
     this.eventLog.add(`posting @robodoo r+ on PR #${number} (${github})`);
     try {
       await postJSON("/api/prs/r-plus", { repo: github, number });
       this.eventLog.add(`posted @robodoo r+ on PR #${number} (${github})`);
+      // re-scrape the PR's mergebot state + forward ports, so its badge shows the r+
+      await this.refreshStatuses(null, [{ github, number }]);
       return true;
     } catch (e) {
       this.eventLog.add(
@@ -1022,6 +1025,30 @@ export class CodePlugin extends Plugin {
         );
       this._dropBranch(repo, branch);
     });
+  }
+
+  // delete the local branch of a PR that is no longer followed, without prompting:
+  // the backend keeps it if it's checked out or has commits that aren't on the PR
+  async deletePrBranch(
+    branch: string,
+    repo: string,
+    path: string,
+    pr: { github: string; number: number },
+  ): Promise<void> {
+    const label = `local branch ${branch} (${repo})`;
+    try {
+      const { github, number } = pr;
+      const res = await postJSON<{ deleted: boolean; kept: string | null }>(
+        "/api/code/branches/delete-pr",
+        { path, branch, github, number },
+      );
+      if (res.kept) this.eventLog.add(`kept ${label}: ${res.kept}`);
+      if (!res.deleted) return;
+      this.eventLog.add(`deleted ${label}`);
+      this._dropBranch(repo, branch);
+    } catch (e) {
+      this.eventLog.add(`kept ${label}: ${errorMessage(e)}`);
+    }
   }
 
   // create one or more branches in parallel (each at its own start point) without

@@ -66,6 +66,7 @@ export interface PrTarget {
 export interface ResolvedPrBranch {
   repo: Pick<RepoConfig, "id" | "path">;
   branch: string;
+  commit: string; // the fetched head commit ("" when fetched onto the local branch)
   ok: true;
 }
 
@@ -753,11 +754,13 @@ export function findSubWorkspace<
 // already knows, e.g. a forward-port's is fw-bot's `<target>-<source>-<n>-fw`),
 // refresh the affected repos' local branch state, and report any per-repo
 // failures. A repo whose branch doesn't exist upstream yet just fails its own
-// fetch — the flow proceeds with whichever succeeded. Returns the successfully-
-// fetched {repo, branch} entries, or null if every target failed.
+// fetch — the flow proceeds with whichever succeeded. With `commitOnly`, only the
+// head commits are fetched: no local branch is created or moved. Returns the
+// successfully-fetched entries, or null if every target failed.
 export async function resolvePrBranches(
   plugins: Pick<WorkspacePlugins, "code" | "dialogs" | "eventLog">,
   targets: PrTarget[],
+  { commitOnly = false } = {},
 ): Promise<ResolvedPrBranch[] | null> {
   const { code, dialogs, eventLog } = plugins;
   const results = await Promise.all(
@@ -774,15 +777,17 @@ export async function resolvePrBranches(
         // locally-configured remote, which has no guarantee of pointing at that
         // exact repo (a fork, a forward-port's canonical repo differing from a
         // company-fork checkout, a colleague's staging remote, ...).
-        const r = await fetchPrHead(dialogs, {
-          path: repo.path,
-          github: pull.github,
-          number: pull.number,
-          branch,
-        });
-        if (!r.ok) throw new Error(r.error);
+        const pr = { path: repo.path, github: pull.github, number: pull.number };
+        let commit = "";
+        if (commitOnly) {
+          const r = await postJSON<{ sha: string }>("/api/code/remote-branch/fetch-pr-commit", pr);
+          commit = r.sha;
+        } else {
+          const r = await fetchPrHead(dialogs, { ...pr, branch });
+          if (!r.ok) throw new Error(r.error);
+        }
         eventLog.finish(eid, "done");
-        return { repo, branch, ok: true as const };
+        return { repo, branch, commit, ok: true as const };
       } catch (e) {
         eventLog.finish(eid, "error");
         return { repo, ok: false as const, error: errorMessage(e) };
@@ -798,7 +803,7 @@ export async function resolvePrBranches(
   }
   const got = results.filter((r): r is ResolvedPrBranch => r.ok);
   if (!got.length) return null;
-  await code.refreshBranches(new Set(got.map((g) => g.repo.id)));
+  if (!commitOnly) await code.refreshBranches(new Set(got.map((g) => g.repo.id)));
   return got;
 }
 
@@ -884,7 +889,8 @@ export const REVIEW_CATEGORY = "review";
 // Reviews screen (see reviews.ts addPr/discoverSiblings, gated on
 // config.auto_workspace_on_review), and also by the manual "Review" action
 // (reviewGroup, reviews.ts). Always a worktree workspace, category "review",
-// attaching the already-fetched branches (createBranches: false) — never activated
+// detached at the PRs' head commits: it never creates, moves or checks out a local
+// branch, so the user's own branches stay free for their checkouts. Never activated
 // (worktree workspaces never go through the main-checkout "activate" step) and
 // never stealing the current UI selection (select: false).
 // targets: [{repo, pull: {github, number}}], one per repo the task spans.
@@ -902,11 +908,10 @@ export async function createReviewWorkspace(
   // branch — e.g. a regular workspace someone has open on it for other reasons.
   // Its worktree is exactly what git refuses to fetch into by ref name
   // ("refusing to fetch into branch ... checked out at ..."); backend
-  // fetch_pr_head already falls back to a safe in-place update for that case
-  // (sync_pr_worktree), so once resolvePrBranches succeeds below there's no
-  // fetch left to do — just reuse it for the review instead of attempting a
-  // second worktree for the same branch, which `git worktree add` would refuse
-  // outright.
+  // fetch_pr_head fast-forwards that checkout instead (_fast_forward_checkout),
+  // so once resolvePrBranches succeeds below there's no fetch left to do — just
+  // reuse it for the review: a second workspace of that name would share its
+  // directory.
   const findExistingAny = (name: string) =>
     (config.config.workspaces || []).find((w) => w.name === name);
   // Resolve just the primary target's head branch first — a read-only lookup, no
@@ -917,6 +922,7 @@ export async function createReviewWorkspace(
   // out at ..."). Only reachable on a re-run (the manual "Review" action clicked
   // again, or the auto-hook firing a second time) — a brand-new task has nothing
   // to find here and just falls through to the full resolve below.
+  let reused = false;
   try {
     const head = await postJSON<{ branch?: string }>("/api/prs/head", {
       repo: targets[0].pull.github,
@@ -924,11 +930,12 @@ export async function createReviewWorkspace(
     });
     const existingByHead = head.branch && findExisting(head.branch);
     if (existingByHead) return existingByHead.id;
+    reused = !!head.branch && !!findExistingAny(head.branch);
   } catch {
     /* couldn't resolve cheaply — fall through to the full resolve, which reports
        any real failure itself */
   }
-  const got = await resolvePrBranches(plugins, targets);
+  const got = await resolvePrBranches(plugins, targets, { commitOnly: !reused });
   if (!got) return null;
   const name = got[0].branch;
   // idempotent: a branch already added once (e.g. its first PR, before a sibling
@@ -955,16 +962,12 @@ export async function createReviewWorkspace(
   }
   const checkouts = got.map((g) => ({ repo: g.repo.id, branch: g.branch }));
   const forkRepos = new Set<string>();
-  const startPointByRepo: Record<string, string> = {};
+  const startPointByRepo = Object.fromEntries(got.map((g) => [g.repo.id, g.commit]));
   // Claude always needs a main-repo (community) checkout to run in (its cwd —
   // see ClaudePlugin._dirsFor) — a bundle-only PR (no sibling branch in the main
   // repo, e.g. an enterprise-only change) would otherwise leave the review
-  // workspace without one. Can't just attach the stable series branch it derives
-  // from (18.0-foo-aab → 18.0): that branch is almost always already checked out
-  // in the main community checkout itself, and git worktree refuses to check out
-  // a branch that's live in another worktree. Fork a same-named branch off it
-  // instead — same fallback createWorkspaceFromPRs uses for a template-uncovered
-  // repo.
+  // workspace without one. Give it the latest commit of the stable series branch it
+  // derives from (18.0-foo-aab → 18.0).
   const mainRepoId = config.config.main_repo_id || "community";
   if (!checkouts.some((c) => c.repo === mainRepoId)) {
     const mainRepo = (config.config.repos || []).find((r) => r.id === mainRepoId && r.path);
@@ -981,6 +984,7 @@ export async function createReviewWorkspace(
     checkouts,
     startPointByRepo,
     forkRepos,
+    detach: true,
     category: REVIEW_CATEGORY,
     select: false,
   });
@@ -1025,6 +1029,27 @@ export async function runClaudeReview(
     .replaceAll("{{branch}}", ws.name)
     .replaceAll("{{repos}}", repos);
   return plugins.claude.send(ws, prompt, { review: true });
+}
+
+// the model a rebase runs on: a mechanical task, not worth a strong model
+const REBASE_MODEL = "haiku";
+
+// Ask Claude, on a weaker model (REBASE_MODEL), to rebase one PR's branch in an
+// already-resolved review workspace onto the latest head of its target branch,
+// resolving the conflicts GitHub reports for it. Local only: it never pushes, and
+// leaves the result on the workspace's detached HEAD for the user to take.
+export async function runClaudeRebase(
+  plugins: { claude: PluginInstance<typeof ClaudePlugin> },
+  ws: WorkspaceLike,
+  pr: { github: string; number: number; head: string; version: string; repo: string },
+): Promise<void> {
+  const prompt = `Rebase the pull request ${pr.github}#${pr.number} (branch "${pr.head}"), whose commits are checked out in this workspace's ${pr.repo} checkout, onto the latest "${pr.version}" of ${pr.github}.
+- The checkout is normally on a detached HEAD: rebase it as it is. Never check out, create, move or delete a local branch: "${pr.head}" may exist locally with the user's own work.
+- Find the remote pointing at github.com/${pr.github} with "git remote -v" (it isn't necessarily named "origin"), fetch "${pr.version}" from it, and rebase onto <that remote>/${pr.version}.
+- Resolve every conflict keeping the pull request's intent while adapting it to the upstream changes; if a conflict can't be resolved with confidence, run "git rebase --abort" and explain why.
+- Never push, and never run any command that changes anything on GitHub.
+Finish with a short summary: which commits conflicted, how each conflict was resolved, the resulting "git log --oneline" of the pull request's own commits, and the new HEAD commit's hash, with the command that pushes it to the pull request's branch.`;
+  return plugins.claude.send(ws, prompt, { model: REBASE_MODEL });
 }
 
 // Adopt the current checkout: turn whatever is checked out in the main server

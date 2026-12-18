@@ -14,6 +14,7 @@
 //     config models live in ConfigPlugin's ORM, this runtime state in StorePlugin's.)
 
 import {
+  DETACHED,
   ORM,
   RepoStatus,
   WorktreeRepoStatus,
@@ -203,6 +204,17 @@ export class StorePlugin extends Plugin {
   mergeWorktreeRepoStatus(repos: RepoStatusWire[], at: number): void {
     for (const raw of repos) {
       const fetchedAt = raw.fetchedAt ?? at;
+      // a detached HEAD (a review worktree) is on no branch: list its commit as one
+      const branches = [...(raw.branches ?? [])];
+      if (raw.current === DETACHED)
+        branches.push({
+          name: DETACHED,
+          date: raw.head_date ?? "",
+          subject: raw.head_subject ?? "",
+          sha: raw.head_sha ?? "",
+          remote: false,
+          synced: false,
+        });
       const rec = this._live(WorktreeRepoStatus, raw.id);
       if (!rec) {
         this.orm.create(WorktreeRepoStatus, {
@@ -210,7 +222,7 @@ export class StorePlugin extends Plugin {
           current: raw.current ?? "",
           dirty: !!raw.dirty,
           error: raw.error ?? null,
-          branches: raw.branches ?? [],
+          branches,
           pushGithub: raw.push_github ?? null,
           ahead: raw.ahead ?? 0,
           behind: raw.behind ?? 0,
@@ -220,7 +232,7 @@ export class StorePlugin extends Plugin {
         rec.current.set(raw.current ?? "");
         rec.dirty.set(!!raw.dirty);
         rec.error.set(raw.error ?? null);
-        rec.branches.set(raw.branches ?? []);
+        rec.branches.set(branches);
         rec.pushGithub.set(raw.push_github ?? null);
         rec.ahead.set(raw.ahead ?? 0);
         rec.behind.set(raw.behind ?? 0);
@@ -345,8 +357,10 @@ export class StorePlugin extends Plugin {
     if (rec) rec.branches.set((rec.branches() || []).filter((b) => b.name !== name));
   }
 
-  // mark a PR closed in the view after closing it, without a refetch
+  // mark a PR closed in the view (GitHub's state and mergebot's) after closing it,
+  // without a refetch
   closePr(github: string, number: number): void {
+    this.mergeMergebot({ [`${github}#${number}`]: "closed" }, {}, {});
     for (const rec of this.orm.records(PrRepo)) {
       if (rec.github() !== github) continue;
       rec.prs.set(

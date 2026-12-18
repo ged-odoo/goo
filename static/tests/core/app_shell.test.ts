@@ -275,6 +275,23 @@ describe("Sidebar", () => {
     expect(labels).toEqual(["Databases", "Memory", "Branches & PRs", "Configuration", "Collapse"]);
   });
 
+  it("opens on the first visible tab when the URL names none", async () => {
+    app = await mountApp({
+      config: {
+        workspaces: WORKSPACES,
+        targets: [],
+        tabs: [
+          { id: "workspaces", visible: false },
+          { id: "databases", visible: true },
+          { id: "branches", visible: true },
+        ],
+      },
+    });
+    expect(location.hash).toBe("");
+    expect(app.root.querySelector(".nav-item.active")!.textContent).toBe("Databases");
+    expect(app.root.querySelector("main .panel-top h1")!.textContent).toBe("Databases");
+  });
+
   it("collapses, persisting the choice across reloads", async () => {
     await boot();
     const collapse = app.root.querySelector<HTMLButtonElement>(".nav-collapse")!;

@@ -40,7 +40,7 @@ from dataclasses import asdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
-from . import effects, services
+from . import effects, logfile, services
 from .cache import TTLCache
 from .claude import ClaudeManager
 from .effects import TAG
@@ -1316,6 +1316,7 @@ def _api_workspace_create(body: dict[str, Any]) -> dict[str, Any]:
             start_point=r.get("startPoint"),
             fresh_start=True,
             pull_remote=r.get("pull_remote"),
+            detach=bool(r.get("detach")),
         )
         results.append({"repo": r.get("repo"), "ok": ok, "error": error})
     ok = all(x["ok"] for x in results)
@@ -1502,6 +1503,7 @@ def _api_workspace_claude(body: dict[str, Any]) -> RouteResult:
         body.get("addDirs") or [],
         model=body.get("model"),
         review=bool(body.get("review")),
+        branch=body.get("branch") or "",
         git=GIT,
     )
     if ok:
@@ -1612,6 +1614,14 @@ def _api_code_branches_delete(body: dict[str, Any]) -> RouteResult:
     return 400, {"ok": False, "error": error}
 
 
+@post_route("/api/code/branches/delete-pr", "path", "github", "number", "branch")
+def _api_code_branches_delete_pr(body: dict[str, Any]) -> dict[str, Any]:
+    deleted, kept = GIT.delete_pr_branch(
+        body["path"], body["github"], body["number"], body["branch"]
+    )
+    return {"ok": True, "deleted": deleted, "kept": kept}
+
+
 @post_route("/api/code/branch/remote", "path", "branch")
 def _api_code_branch_remote(body: dict[str, Any]) -> RouteResult:
     exists, error = GIT.remote_branch_exists(
@@ -1664,6 +1674,12 @@ def _api_code_remote_branch_fetch_pr(body: dict[str, Any]) -> RouteResult:
         force=bool(body.get("force")),
     )
     return (200 if ok else 400), {"ok": ok, "error": error, "non_ff": non_ff}
+
+
+@post_route("/api/code/remote-branch/fetch-pr-commit", "path", "github", "number")
+def _api_code_remote_branch_fetch_pr_commit(body: dict[str, Any]) -> RouteResult:
+    sha, error = GIT.fetch_pr_commit(body["path"], body["github"], body["number"])
+    return (200 if sha else 400), {"ok": bool(sha), "sha": sha, "error": error}
 
 
 @post_route("/api/code/remote-branch/sync-pr", "path", "github", "number")
@@ -2742,6 +2758,8 @@ def main() -> int:
 
     if args.test_tags:
         return run_cli_test(args.test_tags)
+
+    logfile.tee_output()
 
     try:
         httpd = Server((HOST, PORT), Handler)

@@ -226,11 +226,12 @@ export class ClaudePlugin extends Plugin {
   // other repos added as extra allowed dirs. `review: true` (a review run — see
   // dialogs.ts's runClaudeReview) tells the backend to save this turn's reply to
   // disk on completion, so it survives a goo restart (an ordinary chat turn stays
-  // in-memory only, as before).
+  // in-memory only, as before). `model` overrides the model dropdown's choice for
+  // this turn only.
   async send(
     tgt: WorkspaceLike,
     prompt: string | null | undefined,
-    { review = false }: { review?: boolean } = {},
+    { review = false, model }: { review?: boolean; model?: string } = {},
   ): Promise<void> {
     const text = (prompt || "").trim();
     if (!text || this.running(tgt.id)) return;
@@ -245,8 +246,13 @@ export class ClaudePlugin extends Plugin {
         prompt: text,
         cwd: dirs.cwd,
         addDirs: dirs.addDirs,
-        model: this.model() || undefined,
+        model: model || this.model() || undefined,
         review,
+        // the dev context's branch when the checkout itself is detached (a review
+        // worktree — see createReviewWorkspace)
+        branch: (tgt.checkouts || []).find(
+          (c) => c.repo === (this.config.config.main_repo_id || "community"),
+        )?.branch,
       });
     } catch (e) {
       this._append(tgt.id, { role: "error", text: errorMessage(e) });

@@ -2702,35 +2702,9 @@ a.dash-ci:hover {
   font-weight: 600;
   color: var(--l-text);
 }
-.br-repo {
-  font-size: 13px;
-  color: var(--l-text-mid);
-}
-.br-repo-link {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-weight: 500;
-  color: var(--l-text-mid);
-  text-decoration: none;
-}
-.br-repo-link:hover {
-  color: var(--l-accent);
-}
-.br-repo-link svg {
-  width: 12px;
-  height: 12px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-  opacity: 0.6;
-}
 .br-when {
   font-size: 12.5px;
   color: var(--l-text-dim);
-}
-.br-pr .pr-state {
-  margin-left: 8px;
 }
 .br-act {
   display: flex;
@@ -2794,36 +2768,6 @@ a.dash-ci:hover {
   top: 0;
   z-index: 1;
   background: var(--l-bg);
-}
-/* the per-column cell looks shared by the Branches & PRs list */
-.brg-repo {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  min-width: 0;
-}
-td.brg-when {
-  font-size: 12.5px;
-  color: var(--l-text-dim);
-}
-td.brg-commit {
-  font-size: 12.5px;
-  color: var(--l-text-mid);
-  max-width: 360px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-tr.active td.brg-commit {
-  color: var(--l-text);
-  font-weight: 600;
-}
-.brg-pr {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 8px;
-  min-width: 0;
 }
 .brg-dash {
   color: var(--l-text-faint);
@@ -2936,7 +2880,7 @@ tr.active td.brg-commit {
   background: oklch(0.5 0.01 264 / 0.12);
 }
 /* groups a PR's #number with its status as one visual unit — needed once a
-   branch can list more than one PR side by side (see PrCell / ws-co-badges) */
+   branch can list more than one PR side by side (see ws-co-badges) */
 .pr-pill {
   display: inline-flex;
   align-items: center;
@@ -2989,43 +2933,48 @@ tr.active td.brg-commit {
   width: 100%;
   table-layout: fixed;
 }
-/* the watchlist (version, ID, title, branch, status + CI, kebab), laid out as a
-   grid (rows and groups flattened with display: contents): every column fits
-   its widest content but title and branch, which split the room left. */
-.rev-queue .rl-table {
+/* the PR list of Branches & PRs and Reviews (core/pr_list.ts: version, ID, title,
+   branch, last update, status + CI, kebab), laid out as a grid (rows and groups
+   flattened with display: contents): every column fits its widest content but title
+   and branch, which split the room left. */
+.pr-list .rl-table {
   display: grid;
   grid-template-columns:
     max-content max-content minmax(0, 1fr) minmax(0, 1fr)
-    max-content max-content;
+    max-content max-content max-content;
 }
-.rev-queue .rl-table :is(thead, tbody, tr) {
+.pr-list .rl-table :is(thead, tbody, tr) {
   display: contents;
 }
-.rev-queue .rl-table :is(th, td) {
+.pr-list .rl-table :is(th, td) {
   display: flex;
   align-items: center;
   min-width: 0;
 }
-.rev-queue .rl-group-head td {
+.pr-list .rl-group-head td {
   grid-column: 1 / -1;
 }
-.rev-queue .rl-row td:last-child {
+.pr-list .rl-row td:last-child {
   justify-content: flex-end;
 }
-.rev-queue .rev-branch {
+.pr-list td.pr-updated {
+  font-size: 12.5px;
+  color: var(--l-text-dim);
+}
+.pr-list .rev-branch {
   display: flex;
   min-width: 0;
 }
-.rev-queue .rev-branch-name {
+.pr-list .rev-branch-name {
   max-width: none;
   min-width: 0;
 }
-/* the row folding a task's previous pull requests (ReviewsScreen.taskRows): its
-   toggle spans the row */
-.rev-queue .rev-fold td {
+/* the row folding a task's previous pull requests (PrTasks): its toggle spans the
+   row */
+.pr-list .rev-fold td {
   display: none;
 }
-.rev-queue .rev-fold td:nth-child(3) {
+.pr-list .rev-fold td:nth-child(3) {
   display: flex;
   grid-column: 1 / -1;
   padding-left: 52px;
@@ -3044,16 +2993,16 @@ tr.active td.brg-commit {
 }
 /* a run of rows targeting one version: no rule inside it, the version shown
    once, and a bar spanning it down the version column */
-.rev-queue .rev-run:not(.rev-run-start) td {
+.pr-list .rev-run:not(.rev-run-start) td {
   border-top-color: transparent;
 }
-.rev-queue .rev-run:not(.rev-run-start) td:first-child {
+.pr-list .rev-run:not(.rev-run-start) td:first-child {
   color: transparent;
 }
-.rev-queue .rev-run td:first-child {
+.pr-list .rev-run td:first-child {
   position: relative;
 }
-.rev-queue .rev-run td:first-child::before {
+.pr-list .rev-run td:first-child::before {
   content: "";
   position: absolute;
   left: 40px;
@@ -3062,15 +3011,15 @@ tr.active td.brg-commit {
   width: 2px;
   background: var(--l-accent-line);
 }
-.rev-queue .rev-run-start td:first-child::before {
+.pr-list .rev-run-start td:first-child::before {
   top: 9px;
   border-radius: 2px 2px 0 0;
 }
-.rev-queue .rev-run-end td:first-child::before {
+.pr-list .rev-run-end td:first-child::before {
   bottom: 9px;
   border-radius: 0 0 2px 2px;
 }
-.rev-queue .rev-pr-title {
+.pr-list .rev-pr-title {
   max-width: none;
   min-width: 0;
 }

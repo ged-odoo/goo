@@ -17,7 +17,7 @@ import time
 import unittest
 from unittest import mock
 
-from backend import effects, server, services
+from backend import effects, logfile, server, services
 
 
 class _FakeDatabase:
@@ -400,7 +400,17 @@ class PostRoutesTest(ServerTestCase):
             )
         ask.assert_called_once_with("odoo/odoo", 1)
 
+    def _use_dump_dir(self):
+        """Have uploads saved under a temp dir instead of the user's ~/.cache."""
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        patch = mock.patch.object(services, "DUMP_TMP_DIR", tmp.name)
+        patch.start()
+        self.addCleanup(patch.stop)
+        return tmp.name
+
     def test_upload_dump_restores_the_uploaded_file(self):
+        dump_dir = self._use_dump_dir()
         seen = {}
 
         class _Db:
@@ -423,9 +433,12 @@ class PostRoutesTest(ServerTestCase):
         self.assertEqual(seen["body"], b"\x1f\x8b gzip bytes")
         self.assertTrue(seen["path"].endswith("/prod.sql.gz"))
         self.assertEqual((seen["filestore"], seen["cleanup"]), ("/fs", ["crons", "admin"]))
-        self.assertFalse(os.path.exists(seen["path"]))  # the upload's temp file is gone
+        self.assertTrue(seen["path"].startswith(dump_dir + os.sep))
+        self.assertEqual(os.listdir(dump_dir), [])  # the upload's temp file is gone
 
     def test_upload_dump_reports_a_failed_restore(self):
+        dump_dir = self._use_dump_dir()
+
         class _Db:
             def restore_file(self, name, path, filestore=None, cleanup=None):
                 return False, "only .zip and .sql.gz dumps can be imported"
@@ -436,6 +449,7 @@ class PostRoutesTest(ServerTestCase):
             )
         self.assertEqual(status, 400)
         self.assertIn(".zip and .sql.gz", json.loads(data)["error"])
+        self.assertEqual(os.listdir(dump_dir), [])
 
     def test_upload_dump_rejects_a_bad_content_length(self):
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
@@ -676,6 +690,9 @@ class MainTest(ServerTestCase):
             p = mock.patch.object(obj, attr, getattr(obj, attr))
             p.start()
             self.addCleanup(p.stop)
+        p = mock.patch.object(logfile, "LOG_PATH", os.path.join(self.tmp, "goo.log"))
+        p.start()
+        self.addCleanup(p.stop)
         env = mock.patch.dict(os.environ)
         env.start()
         self.addCleanup(env.stop)
@@ -735,6 +752,8 @@ class MainTest(ServerTestCase):
             rc, _err, _ = self._main(config={}, port=self.port)
         self.assertEqual(rc, 1)
         self.assertIn(f"cannot bind 127.0.0.1:{self.port}", out.getvalue())
+        with open(logfile.LOG_PATH) as f:
+            self.assertIn(f"cannot bind 127.0.0.1:{self.port}", f.read())
 
 
 class WebsocketEndpointsTest(ServerTestCase):

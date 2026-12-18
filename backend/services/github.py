@@ -77,6 +77,7 @@ _HEADS_PER_QUERY = 50
 # commit's checks (CheckRun / StatusContext — the keys _ci_rollup reads)
 _PR_FRAGMENT = (
     "fragment pr on PullRequest { number title body url state isDraft headRefName "
+    "baseRefName headRepository { name } headRepositoryOwner { login } "
     "createdAt updatedAt commits(last: 1) { nodes { commit { statusCheckRollup { "
     "contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } "
     "... on StatusContext { context state targetUrl } } } } } } } }"
@@ -84,7 +85,7 @@ _PR_FRAGMENT = (
 
 
 def _head_repo(pr: dict[str, Any]) -> str:
-    """The "owner/name" of the repo a `gh pr view` PR's head branch lives in, or
+    """The "owner/name" of the repo a PR's head branch lives in, or
     "" when gh didn't say (e.g. its fork was deleted)."""
     owner = (pr.get("headRepositoryOwner") or {}).get("login")
     name = (pr.get("headRepository") or {}).get("name")
@@ -112,6 +113,8 @@ def _head_pr(gh_repo: str, rows: list[dict[str, Any]]) -> dict[str, Any] | None:
             state=(pr.get("state") or "").lower(),
             branch=pr.get("headRefName", ""),
             relation="head",
+            base=pr.get("baseRefName", ""),
+            head_repo=_head_repo(pr),
             draft=pr.get("isDraft", False),
             created_at=pr.get("createdAt", ""),
             updated_at=pr.get("updatedAt", ""),
@@ -172,7 +175,7 @@ class GitHubService:
                     "--limit",
                     "200",
                     "--json",
-                    "number,title,body,url,state,isDraft,headRefName,createdAt,updatedAt,statusCheckRollup",
+                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup",
                 ],
                 timeout=30,
             )
@@ -190,6 +193,8 @@ class GitHubService:
                             state=(pr.get("state") or "").lower(),  # OPEN → open
                             branch=pr.get("headRefName", ""),
                             relation="authored",
+                            base=pr.get("baseRefName", ""),
+                            head_repo=_head_repo(pr),
                             draft=pr.get("isDraft", False),
                             created_at=pr.get("createdAt", ""),
                             updated_at=pr.get("updatedAt", ""),
@@ -333,7 +338,7 @@ class GitHubService:
                     "--repo",
                     gh_repo,
                     "--json",
-                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup",
+                    "number,title,body,url,state,isDraft,headRefName,baseRefName,headRepository,headRepositoryOwner,createdAt,updatedAt,statusCheckRollup,mergeable",
                 ],
                 timeout=30,
             )
@@ -354,6 +359,7 @@ class GitHubService:
                 relation="tracked",
                 base=pr.get("baseRefName", ""),
                 head_repo=_head_repo(pr),
+                conflicting=pr.get("mergeable") == "CONFLICTING",
                 draft=pr.get("isDraft", False),
                 created_at=pr.get("createdAt", ""),
                 updated_at=pr.get("updatedAt", ""),

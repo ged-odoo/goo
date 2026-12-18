@@ -48,6 +48,10 @@ async function mountReviews(
       "/api/workspace/claude": { ok: true },
       "/api/prs/head": { branch: BRANCH },
       "/api/code/remote-branch/fetch-pr": { ok: true },
+      "/api/code/remote-branch/fetch-pr-commit": (body: unknown) => ({
+        ok: true,
+        sha: `head-of-${(body as { number: number }).number}`,
+      }),
       "/api/workspace/create": { ok: true, results: [] },
       ...s.routes,
     },
@@ -84,31 +88,16 @@ describe("Review workspace — creation", () => {
   it("creates a worktree review workspace on the task's PR heads and starts the review", async () => {
     await mountReviews();
     await review();
-    expect(app.callsTo("/api/code/remote-branch/fetch-pr").map((c) => c.body)).toEqual([
-      {
-        path: "/home/odoo/work/community",
-        github: "odoo/odoo",
-        number: 1,
-        branch: BRANCH,
-        force: false,
-      },
-      {
-        path: "/home/odoo/work/enterprise",
-        github: "odoo/enterprise",
-        number: 2,
-        branch: BRANCH,
-        force: false,
-      },
-    ]);
+    // no local branch is fetched onto: only the PRs' head commits
+    expect(app.callsTo("/api/code/remote-branch/fetch-pr")).toEqual([]);
     const [create] = app.callsTo("/api/workspace/create");
     const { repos, workspace: id } = create.body as {
       workspace: string;
-      repos: { repo: string; branch?: string; newBranch?: string }[];
+      repos: { repo: string; branch?: string; startPoint?: string; detach?: boolean }[];
     };
-    // both PR branches are attached as they are, nothing forked
-    expect(repos.map((r) => [r.repo, r.branch, r.newBranch])).toEqual([
-      ["community", BRANCH, undefined],
-      ["enterprise", BRANCH, undefined],
+    expect(repos.map((r) => [r.repo, r.branch, r.startPoint, r.detach])).toEqual([
+      ["community", BRANCH, "head-of-1", true],
+      ["enterprise", BRANCH, "head-of-2", true],
     ]);
     expect(app.callsTo("/api/workspace/claude")[0].body).toMatchObject({
       workspace: id,
@@ -131,12 +120,18 @@ describe("Review workspace — creation", () => {
     const [create] = app.callsTo("/api/workspace/create");
     const repos = (
       create.body as {
-        repos: { repo: string; branch?: string; newBranch?: string; startPoint?: string }[];
+        repos: {
+          repo: string;
+          branch?: string;
+          newBranch?: string;
+          startPoint?: string;
+          detach?: boolean;
+        }[];
       }
     ).repos;
-    expect(repos.map((r) => [r.repo, r.branch ?? r.newBranch, r.startPoint])).toEqual([
-      ["enterprise", BRANCH, undefined],
-      ["community", BRANCH, "18.0"], // forked off the task's base
+    expect(repos.map((r) => [r.repo, r.branch ?? r.newBranch, r.startPoint, r.detach])).toEqual([
+      ["enterprise", BRANCH, "head-of-2", true],
+      ["community", BRANCH, "18.0", true], // the latest commit of the task's base
     ]);
   });
 
@@ -153,6 +148,11 @@ describe("Review workspace — creation", () => {
     });
     await review();
     expect(app.callsTo("/api/workspace/create")).toEqual([]);
+    // its branch is brought up to the PR's head
+    expect(app.callsTo("/api/code/remote-branch/fetch-pr")[0].body).toMatchObject({
+      branch: BRANCH,
+      force: false,
+    });
     expect(app.callsTo("/api/workspace/claude")[0].body).toMatchObject({ workspace: "mine" });
     await savedConfig((c) =>
       expect(c.workspaces.find((w) => w.id === "mine")!.category).toBe("review"),
@@ -162,7 +162,7 @@ describe("Review workspace — creation", () => {
   it("a PR head that can't be fetched is reported and no workspace is created", async () => {
     await mountReviews({
       routes: {
-        "/api/code/remote-branch/fetch-pr": () =>
+        "/api/code/remote-branch/fetch-pr-commit": () =>
           failure(500, { error: "couldn't find remote ref" }),
       },
     });

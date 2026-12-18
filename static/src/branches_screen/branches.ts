@@ -1,81 +1,38 @@
-// The merged "Branches & PRs" screen — one grouped list (the generic RecordList)
-// with one group per branch name. Rows are the union of both old screens:
-//   kind "local" — a per-repo local branch (from CodePlugin's branch scan),
-//                  enriched with its PR when one exists (prIndex join)
-//   kind "pr"    — an authored PR whose branch has no local checkout anywhere
-//                  (deleted locally, or opened from another machine)
-// The group line hosts the group actions (selection for batch delete / close);
-// per-row kebabs keep the full branch menu (commits/push/PR/checkout/delete).
+// The merged "Branches & PRs" screen: the shared PR list (core/pr_list.ts) over the
+// union of
+//   - the local branches (CodePlugin's branch scan), each on the row of its principal
+//     PR when it has one (prIndex join), else on a row of its own
+//   - the other PRs: a branch's older ones, and authored PRs whose branch has no local
+//     checkout anywhere (deleted locally, or opened from another machine)
+// The group line hosts the selection for batch delete / close; per-row kebabs keep
+// the full branch menu (commits/push/PR/checkout/delete).
 
 import { Component, computed, usePlugin, signal, useEffect, xml } from "@odoo/owl";
-import { BASE_BRANCH_RE, branchGroup } from "../core/config.ts";
-import { timeAgo } from "../core/utils.ts";
+import { BASE_BRANCH_RE, baseBranchOf, branchGroup } from "../core/config.ts";
 import { CodePlugin } from "../core/code_plugin.ts";
 import { ConfigPlugin } from "../core/config_plugin.ts";
 import { DialogPlugin } from "../core/dialog_plugin.ts";
 import { ServerPlugin } from "../core/server_plugin.ts";
 
 import { WorkspacePlugin, cascadeRemoveDescendants } from "../core/workspace_plugin.ts";
-import { ICONS, SearchBox, appBus, m } from "../core/common.ts";
+import { SearchBox } from "../core/common.ts";
 import { Panel } from "../core/panel.ts";
-import { RecordList, recordset } from "../core/recordset.ts";
+import { PrList, prRow, PrTasks, RefreshControl, StatusFilter } from "../core/pr_list.ts";
 import { CommitsDialog, pushBranchesDialog } from "../core/dialogs.ts";
-import { ActionsCell, MergebotCell, PrCell, RepoCell } from "./cells.ts";
 import type { PullRequest } from "../core/models.ts";
 import type { PrRef } from "../core/code_plugin.ts";
 import type { DialogField } from "../core/dialog_plugin.ts";
-import type { ActionMenuDetail, MenuAction } from "../core/menus.ts";
+import type { MenuAction } from "../core/menus.ts";
+import type { LocalBranch, PrRow, PrTask } from "../core/pr_list.ts";
 
-// the fields both row kinds carry
-interface BranchRowBase {
-  id: string;
-  branch: string;
-  repo: string;
-  github: string;
-  date: string;
-  subject: string;
-}
+// how long a PR closed on GitHub is followed on mergebot, for the forward ports still
+// in flight after it merged
+const RECENTLY_CLOSED_MS = 30 * 24 * 3600 * 1000;
 
-// kind "local": a per-repo local branch, with its PRs (prIndex / prsIndex join)
-export interface LocalBranchRow extends BranchRowBase {
-  kind: "local";
-  path: string;
-  push_remote: string;
-  remote: boolean;
-  base: boolean; // a base branch (master, saas-*, …)
-  active: boolean; // checked out in its repo
-  dirty: boolean; // checked out AND the working tree is dirty
-  repoDirty: boolean; // the repo's working tree (its current branch)
-  pr: PullRequest | undefined; // the principal PR — open if any, else most recently updated
-  prs: PullRequest[]; // every PR on this branch (open + closed), open/latest first
-}
-
-// kind "pr": an authored PR whose branch has no local checkout anywhere
-export interface PrOnlyRow extends BranchRowBase {
-  kind: "pr";
-  pr: PullRequest;
-}
-
-export type BranchRow = LocalBranchRow | PrOnlyRow;
-
-// one branch name's group of rows
-interface BranchRowGroup {
-  name: string;
-  rows: BranchRow[];
-  updateSum: number; // combined last-update time (ms) across its rows
-}
-
-// the props every rich cell gets (cellProps)
-export interface BranchCellProps {
-  row: BranchRow;
-  screen: BranchesScreen;
-}
-
-// a local row whose principal PR is open on a known GitHub repo
-type LocalRowWithPr = LocalBranchRow & { pr: PullRequest };
+const localBranches = (task: PrTask): LocalBranch[] => task.tracked.flatMap((r) => r.local || []);
 
 export class BranchesScreen extends Component {
-  static components = { SearchBox, Panel, RecordList };
+  static components = { SearchBox, Panel, PrList, RefreshControl, StatusFilter };
   worktree = usePlugin(WorkspacePlugin); // "wt" badge on branches owned by a worktree
   server = usePlugin(ServerPlugin);
   static template = xml`
@@ -85,7 +42,7 @@ export class BranchesScreen extends Component {
           <div class="panel-inline-actions">
             <input type="checkbox" class="br-select" t-att-checked="this.allSelected" t-on-change="() => this.toggleSelectAll()" title="select all branches"/>
             <span class="sub" t-out="this.count"/>
-            <button t-if="this.selectedLocalRows.length" class="pbtn danger" t-on-click="() => this.deleteSelected()">Delete <t t-out="this.selectedLocalRows.length"/></button>
+            <button t-if="this.selectedBranches.length" class="pbtn danger" t-on-click="() => this.deleteSelected()">Delete <t t-out="this.selectedBranches.length"/></button>
             <button t-if="this.selectedOpenPrs.length" class="pbtn pr-close-batch" t-on-click="() => this.closeSelected()">Close <t t-out="this.selectedOpenPrs.length"/> PR<t t-if="this.selectedOpenPrs.length !== 1">s</t></button>
           </div>
         </t>
@@ -95,39 +52,21 @@ export class BranchesScreen extends Component {
             <option value="">All repositories</option>
             <option t-foreach="this.repos" t-as="r" t-key="r" t-att-value="r" t-out="r"/>
           </select>
-          <select t-att-value="this.statusFilter()" t-on-change="ev => this.statusFilter.set(ev.target.value)" title="filter by merge status">
-            <option value="">All</option>
-            <option value="unmerged">All (except merged)</option>
-            <option value="merged">Merged</option>
-            <option value="error">Error</option>
-            <option value="blocked">Blocked</option>
-          </select>
+          <StatusFilter list="this.list"/>
         </t>
         <t t-set-slot="top-right">
-          <span class="meta" t-out="this.stamp"/>
-          <button class="pbtn" t-on-click="() => this.refresh()"><t t-out="this.refreshIcon"/>Refresh</button>
+          <RefreshControl at="this.code.at()" busy="this.code.loading() or this.list.loads() > 0" refresh="() => this.refresh()"/>
         </t>
       </Panel>
       <div class="content br-fill">
         <div t-att-class="{busy: this.code.busy()}">
           <div t-foreach="this.errors" t-as="e" t-key="e.id" class="dim br-empty" t-out="e.id + ': ' + e.error"/>
-          <div t-if="this.code.error()" class="dim br-empty" t-out="'Failed to load: ' + this.code.error()"/>
-          <div t-elif="!this.groups().length" class="dim br-empty">No branches or pull requests.</div>
-          <div t-else="" class="br-card">
-            <!-- full-width card = scroll container (scrollbar stays on the right);
-                 this wrapper sizes to the table's natural width, left-aligned -->
-            <div class="brg-table">
-              <RecordList recordset="this.rs" groupBy="this.groupByBranch" rowClass="this.rowClassFn"
-                          collapsible="true" stateKey="'goo-branches-collapsed'" sort="this.sortApi">
-                <t t-set-slot="group-header" t-slot-scope="scope">
-                  <input type="checkbox" class="br-select" t-att-checked="this.selected().has(scope.g.key)" t-on-change="() => this.toggleSelect(scope.g.key)" title="select this branch for batch actions"/>
-                  <span class="br-branch select-toggle" t-on-click="() => this.toggleSelect(scope.g.key)" t-out="scope.g.key"/>
-                  <span t-if="this.worktree.isWorktreeBranch(scope.g.key)" class="wt-badge" title="has a worktree">wt</span>
-                  <span class="rl-group-count" t-out="'(' + scope.g.rows.length + ')'"/>
-                </t>
-              </RecordList>
-            </div>
-          </div>
+          <PrList list="this.list" stateKey="'goo-branches-collapsed'" selection="this.selected"
+                  error="this.code.error()" empty="'No branches or pull requests.'">
+            <t t-set-slot="group-actions" t-slot-scope="scope">
+              <span t-if="this.worktree.isWorktreeBranch(scope.task.key)" class="wt-badge" title="has a worktree">wt</span>
+            </t>
+          </PrList>
         </div>
       </div>
     </section>`;
@@ -135,257 +74,164 @@ export class BranchesScreen extends Component {
   code = usePlugin(CodePlugin);
   config = usePlugin(ConfigPlugin);
   dialogs = usePlugin(DialogPlugin);
-  refreshIcon = m(ICONS.refresh);
   repoFilter = signal(""); // "" = all repositories
   search = signal("");
-  statusFilter = signal("unmerged"); // merge status; "" = all, "unmerged" = still in flight
   selected = signal(new Set<string>()); // branch names ticked for batch actions
-  sortDir = signal("desc"); // groups by combined last-update time; "asc" | "desc"
-  sortKey = signal("update"); // the one sortable column (kept as state for the header API)
 
-  // ── the union rows, grouped by branch name ──
-  // One group per branch name (forward-ports join their source branch, see
-  // branchGroup); each carries its rows and is "active" when the
-  // branch is checked out in any repo. A branch's PR rides its local row (prIndex
-  // join); authored PRs with no local branch anywhere become PR-only rows.
-  groups = computed((): BranchRowGroup[] => {
-    const { prIndex, prsIndex, pathByRepo, githubByRepo, pushRemoteByRepo } = this.code.groups();
+  // the rows the search and the repository filter let through
+  allRows = computed((): PrRow[] => {
+    const { prsIndex, pathByRepo, githubByRepo, pushRemoteByRepo } = this.code.groups();
     const repoFilter = this.repoFilter();
     const q = this.search().trim().toLowerCase();
-    const byBranch = new Map<string, BranchRow[]>();
-    const push = (row: BranchRow): void => {
-      const name = branchGroup(row.branch);
-      if (!byBranch.has(name)) byBranch.set(name, []);
-      byBranch.get(name)!.push(row); // set just above when missing
-    };
-    // local-branch keys (unfiltered), so a filtered-out local row never
-    // resurfaces as a duplicate PR-only row
+    const matches = (text: string) => !q || text.toLowerCase().includes(q);
+    const title = (pr: PullRequest) => ` ${pr.title} #${pr.number}`;
+    const rows: PrRow[] = [];
+    // unfiltered, so a filtered-out local branch never resurfaces as a PR without one
     const local = new Set<string>();
     for (const repo of this.code.branchRepos())
       for (const b of repo.branches || []) local.add(`${repo.id}:${b.name}`);
     for (const repo of this.code.branchRepos()) {
-      if (repo.error) continue;
-      if (repoFilter && repo.id !== repoFilter) continue;
+      if (repo.error || (repoFilter && repo.id !== repoFilter)) continue;
+      const github = githubByRepo[repo.id] || "";
       for (const b of repo.branches) {
-        const pr = prIndex[`${repo.id}:${b.name}`];
-        const prs = prsIndex[`${repo.id}:${b.name}`] || (pr ? [pr] : []);
-        const hay = `${b.name} ${repo.id}` + prs.map((p) => ` ${p.title} #${p.number}`).join("");
-        if (q && !hay.toLowerCase().includes(q)) continue;
-        push({
-          kind: "local",
-          id: `l:${repo.id}:${b.name}`,
-          branch: b.name,
+        const prs = prsIndex[`${repo.id}:${b.name}`] || [];
+        if (!matches(`${b.name} ${repo.id}${prs.map(title).join("")}`)) continue;
+        const branch: LocalBranch = {
           repo: repo.id,
+          branch: b.name,
           path: pathByRepo[repo.id] || "",
-          github: githubByRepo[repo.id] || "",
+          github,
           push_remote: pushRemoteByRepo[repo.id] || "dev",
           remote: b.remote,
           base: BASE_BRANCH_RE.test(b.name),
-          date: b.date,
-          subject: b.subject || "",
           active: b.name === repo.current,
           dirty: b.name === repo.current && repo.dirty,
-          repoDirty: repo.dirty, // the repo's working tree (its current branch)
-          pr, // the principal PR — open if any, else most recently updated — used for actions
-          prs, // every PR on this branch (open + closed), open/latest first — for display
-        });
+          repoDirty: repo.dirty,
+          pr: prs[0],
+        };
+        if (prs.length) {
+          prs.forEach((pr, i) => rows.push(this._prRow(repo.id, pr, i ? undefined : branch)));
+          continue;
+        }
+        rows.push(
+          prRow({ github, number: 0 }, undefined, {
+            id: `${repo.id}:${b.name}`,
+            branch: branchGroup(b.name),
+            version: baseBranchOf(b.name),
+            head: b.name,
+            headUrl: b.remote && github ? this.code.remoteBranchUrl(repo.id, github, b.name) : "",
+            updated: b.date,
+            loaded: true,
+            local: branch,
+          }),
+        );
       }
     }
     for (const repo of this.code.prRepos()) {
-      if (repo.error) continue;
-      if (repoFilter && repo.id !== repoFilter) continue;
+      if (repo.error || (repoFilter && repo.id !== repoFilter)) continue;
       for (const pr of repo.prs) {
-        if (local.has(`${repo.id}:${pr.branch}`)) continue;
-        if (q && !`${pr.branch} ${repo.id} ${pr.title} #${pr.number}`.toLowerCase().includes(q))
-          continue;
-        push({
-          kind: "pr",
-          id: `p:${pr.github}#${pr.number}`,
-          branch: pr.branch || "—",
-          repo: repo.id,
-          github: pr.github,
-          // the PR stands in for the missing local branch: its title is the
-          // "commit" column, createdAt the date (updatedAt is noisy)
-          date: pr.createdAt || pr.updatedAt,
-          subject: pr.title || "",
-          pr,
-        });
+        // (two configured repos may share a GitHub slug, so list the same PR)
+        if (local.has(`${repo.id}:${pr.branch}`) || rows.some((r) => r.id === pr.key)) continue;
+        if (matches(`${pr.branch} ${repo.id}${title(pr)}`)) rows.push(this._prRow(repo.id, pr));
       }
     }
-    // within a group: the source branch before its forward-ports, local rows
-    // first, then config repo order (odoo before enterprise)
-    const repoOrder = (this.config.config.repos || []).map((r) => r.id);
-    const rank = (r: BranchRow): number => {
-      const i = repoOrder.indexOf(r.repo);
-      return i === -1 ? repoOrder.length : i; // unknown repos sort last
-    };
-    const dir = this.sortDir() === "asc" ? 1 : -1;
-    const status = this.statusFilter();
-    return [...byBranch.entries()]
-      .map(([name, rows]) => ({
-        name,
-        rows: rows
-          .slice()
-          .sort(
-            (a, b) =>
-              Number(a.branch !== name) - Number(b.branch !== name) ||
-              Number(a.kind === "pr") - Number(b.kind === "pr") ||
-              rank(a) - rank(b),
-          ),
-        // combined last-update time for the branch (sum across its rows)
-        updateSum: rows.reduce((s, r) => s + (Date.parse(r.date) || 0), 0),
-      }))
-      .filter((g) => this._matchesStatus(g, status))
-      .sort((a, b) => (a.updateSum - b.updateSum) * dir);
+    return rows;
   });
 
-  // The merge-status filter is group-level: a group is kept whole when ANY of its
-  // rows matches. "merged" reads GitHub's terminal state (or mergebot's); a local
-  // branch without a PR counts as unmerged (in-flight work). "error"/"blocked"
-  // are mergebot states that only exist on still-open PRs, which we do scrape.
-  _matchesStatus(g: BranchRowGroup, status: string): boolean {
-    if (!status) return true;
-    if (status === "unmerged") return g.rows.some((r) => !r.pr || !this._isMerged(r.pr));
-    if (status === "merged") return g.rows.some((r) => r.pr && this._isMerged(r.pr));
-    return g.rows.some((r) => r.pr && this.mbState(r.pr) === status);
+  _prRow(repo: string, pr: PullRequest, local?: LocalBranch): PrRow {
+    const info = { ...pr, head_repo: pr.headRepo, updated_at: pr.updatedAt };
+    const row = prRow(pr, info, { local });
+    row.version ||= baseBranchOf(pr.branch);
+    row.headUrl ||= pr.branch && this.code.remoteBranchUrl(repo, pr.github, pr.branch);
+    return row;
   }
 
-  _isMerged(pr: PullRequest): boolean {
-    return this.mbState(pr) === "merged" || pr.state === "merged" || pr.state === "closed";
-  }
-
-  mbState(pr: PrRef): string {
-    return this.code.mergebot()[`${pr.github}#${pr.number}`] || "";
-  }
-
-  // ── RecordList wiring ──
-  rows = (): BranchRow[] => this.groups().flatMap((g) => g.rows);
-  groupByBranch = (r: BranchRow): string => branchGroup(r.branch);
-  rowClassFn = (r: BranchRow): Record<string, boolean> => ({
-    active: r.kind === "local" && r.active,
-    "row-sel": this.selected().has(branchGroup(r.branch)),
+  list = new PrTasks({
+    tracked: () => this.allRows(),
+    menu: (row) => this.rowActions(row),
+    sort: "desc",
+    status: "unmerged",
   });
-
-  sortApi = {
-    key: () => this.sortKey(),
-    dir: () => this.sortDir(),
-    toggle: () => this.sortDir.set(this.sortDir() === "asc" ? "desc" : "asc"),
-  };
-
-  _cell = (row: BranchRow): BranchCellProps => ({ row, screen: this });
-  rs = recordset(this.rows, [
-    { name: "repo", label: "Repository", component: RepoCell, cellProps: this._cell },
-    {
-      name: "update",
-      label: "Last update",
-      sortable: true,
-      class: "brg-when",
-      get: (r) => (r.date ? timeAgo(r.date) : "—"),
-      title: (r) => r.date || "",
-    },
-    {
-      name: "commit",
-      label: "Last commit",
-      class: "brg-commit",
-      get: (r) => r.subject || "—",
-      title: (r) => r.subject || "",
-    },
-    { name: "pr", label: "PR", component: PrCell, cellProps: this._cell },
-    { name: "mergebot", label: "Mergebot", component: MergebotCell, cellProps: this._cell },
-    { name: "act", label: "", component: ActionsCell, cellProps: this._cell },
-  ]);
 
   setup(): void {
     this.code.load();
-    // mergebot for the listed PRs, via CodePlugin (session-deduped; a forced
-    // load() arms the refresh scope so the next pass re-scrapes)
+    // mergebot's state and forward-port matrix of the PRs, via CodePlugin
+    // (session-deduped)
     useEffect(() => {
       const prs = this._mbPrs();
-      if (prs.length) this.code.loadMergebot(prs);
+      if (prs.length) this.list.watch(this.code.loadMergebot(prs));
     });
   }
 
-  // the open PRs across all rows in mergebot's {github, number} shape. Terminal
-  // PRs (merged/closed) never need a scrape; external repos aren't on mergebot.
+  // the PRs to ask mergebot about: the open ones, the closed ones listed, and those
+  // closed recently — hidden as merged until a forward port in flight is known.
+  // External repos aren't on mergebot.
   _mbPrs(): PrRef[] {
-    const out: PrRef[] = [];
-    const seen = new Set<string>();
-    for (const r of this.rows()) {
-      const pr = r.pr;
-      if (!pr || pr.state !== "open" || !pr.github || this.code.isExternalRepo(pr.github)) continue;
-      const key = `${pr.github}#${pr.number}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({ github: pr.github, number: pr.number });
-    }
-    return out;
+    const listed = new Set(this.list.tasks().map((task) => task.key));
+    const since = Date.now() - RECENTLY_CLOSED_MS;
+    const asked = this.allRows().filter(
+      (r) =>
+        r.number &&
+        !this.code.isExternalRepo(r.github) &&
+        (r.state === "open" || listed.has(r.branch) || Date.parse(r.updated) > since),
+    );
+    return asked.map(({ github, number }) => ({ github, number }));
   }
 
+  // the statuses are re-asked first, for the PRs known so far: the ones the reload
+  // brings are then asked by the effect above
   async refresh(): Promise<void> {
-    await this.code.load(true);
+    const statuses = this.list.refresh({ mergebot: this._mbPrs() });
+    const scope = { branches: new Set<string>(), prs: new Set<string>() };
+    await this.list.watch(Promise.all([statuses, this.code.load(true, null, null, scope)]));
   }
 
   // ── selection (group-level: a Set of branch names) ──
-  toggleSelect(name: string): void {
-    const sel = new Set(this.selected());
-    if (sel.has(name)) sel.delete(name);
-    else sel.add(name);
-    this.selected.set(sel);
-  }
-
   get allSelected(): boolean {
-    const groups = this.groups();
+    const tasks = this.list.tasks();
     const sel = this.selected();
-    return groups.length > 0 && groups.every((g) => sel.has(g.name));
+    return tasks.length > 0 && tasks.every((task) => sel.has(task.key));
   }
 
   toggleSelectAll(): void {
-    this.selected.set(this.allSelected ? new Set() : new Set(this.groups().map((g) => g.name)));
-  }
-
-  // selected branch groups that are still visible (a filter may hide some)
-  get selectedGroups(): BranchRowGroup[] {
-    const sel = this.selected();
-    return this.groups().filter((g) => sel.has(g.name));
-  }
-
-  // the selected groups' local branches (what batch Delete operates on)
-  get selectedLocalRows(): LocalBranchRow[] {
-    return this.selectedGroups.flatMap((g) =>
-      g.rows.filter((r): r is LocalBranchRow => r.kind === "local"),
+    this.selected.set(
+      this.allSelected ? new Set() : new Set(this.list.tasks().map((task) => task.key)),
     );
   }
 
-  // the selected groups' open PRs, deduped (what batch Close operates on)
-  get selectedOpenPrs(): PullRequest[] {
-    const out: PullRequest[] = [];
-    const seen = new Set<string>();
-    for (const g of this.selectedGroups)
-      for (const r of g.rows) {
-        const pr = r.pr;
-        if (!pr || pr.state !== "open" || !pr.github) continue;
-        const key = `${pr.github}#${pr.number}`;
-        if (seen.has(key)) continue;
-        seen.add(key);
-        out.push(pr);
-      }
-    return out;
+  // selected branch groups that are still visible (a filter may hide some)
+  get selectedTasks(): PrTask[] {
+    const sel = this.selected();
+    return this.list.tasks().filter((task) => sel.has(task.key));
+  }
+
+  // the selected groups' local branches (what batch Delete operates on)
+  get selectedBranches(): LocalBranch[] {
+    return this.selectedTasks.flatMap(localBranches);
+  }
+
+  // the selected groups' open PRs (what batch Close operates on), forward ports that
+  // are neither authored nor checked out excluded
+  get selectedOpenPrs(): PrRow[] {
+    return this.selectedTasks.flatMap((task) =>
+      task.tracked.filter((r) => r.state === "open" && r.github),
+    );
   }
 
   // batch-delete every selected branch in each repo where it can be removed
   // (only the checked-out branch is skipped). Open PRs on the selected branches
   // can be closed first via a checkbox.
   async deleteSelected(): Promise<void> {
-    const groups = this.selectedGroups.filter((g) => g.rows.some((r) => r.kind === "local"));
+    const groups = this.selectedTasks.filter((task) => localBranches(task).length);
     if (!groups.length) return;
-    const all = this.selectedLocalRows;
+    const all = this.selectedBranches;
     const rows = all.filter((r) => !this.deleteBlocked(r));
     const skipped = all.length - rows.length;
     const prs = rows.filter(
-      (r): r is LocalRowWithPr => !!r.pr && r.pr.state === "open" && !!r.github,
+      (r): r is LocalBranch & { pr: PullRequest } => !!r.pr && r.pr.state === "open" && !!r.github,
     );
     const remoteRows = rows.filter((r) => r.remote && !r.base);
-    const what = groups.length === 1 ? `branch "${groups[0].name}"` : `${groups.length} branches`;
+    const what = groups.length === 1 ? `branch "${groups[0].key}"` : `${groups.length} branches`;
     const fields: DialogField[] = [];
     if (remoteRows.length)
       fields.push({
@@ -442,7 +288,7 @@ export class BranchesScreen extends Component {
   // single-row delete, confirmed via the dialog. When the branch has an open PR
   // it can be closed first; targets that reference this exact branch can be
   // removed in the same step.
-  async deleteRow(r: LocalBranchRow): Promise<void> {
+  async deleteRow(r: LocalBranch): Promise<void> {
     if (this.deleteBlocked(r)) return;
     const canRemote = r.remote && !r.base; // pushed, non-base: removable on the remote
     const hasPr = !!(r.pr && r.pr.state === "open" && r.github);
@@ -532,13 +378,10 @@ export class BranchesScreen extends Component {
   }
 
   get count(): string {
-    let branches = 0;
-    const prs = new Set<string>();
-    for (const r of this.rows()) {
-      if (r.kind === "local") branches++;
-      if (r.pr) prs.add(`${r.pr.github}#${r.pr.number}`);
-    }
-    return `${branches} branch${branches === 1 ? "" : "es"} · ${prs.size} PR${prs.size === 1 ? "" : "s"}`;
+    const tasks = this.list.tasks();
+    const branches = tasks.flatMap(localBranches).length;
+    const prs = tasks.flatMap((task) => task.tracked).filter((r) => r.number).length;
+    return `${branches} branch${branches === 1 ? "" : "es"} · ${prs} PR${prs === 1 ? "" : "s"}`;
   }
 
   // per-repo PR load errors (branch-scan errors surface via code.error())
@@ -546,34 +389,26 @@ export class BranchesScreen extends Component {
     return this.code.prRepos().filter((r) => r.error);
   }
 
-  openPr(row: LocalBranchRow): void {
+  openPr(row: LocalBranch): void {
     this.code.eventLog.add(`opening PR for ${row.branch} (${row.repo})`);
     window.open(this.code.prCreateUrl(row.repo, row.github, row.branch), "_blank");
   }
 
-  hasRowMenu(row: BranchRow): boolean {
-    if (row.kind === "local") return true;
-    return !!(row.pr && row.pr.state === "open" && row.pr.github);
-  }
-
-  // build the per-row action list and open the floating kebab menu anchored to
-  // the clicked button (see ActionMenu). Local rows get the full branch menu;
-  // PR-only rows (no local branch) just Close PR.
-  openRowMenu(ev: MouseEvent, r: BranchRow): void {
-    const rect = (ev.currentTarget as HTMLElement).getBoundingClientRect(); // the row's kebab button
-    if (r.kind === "pr") {
-      const actions: MenuAction[] = [
-        {
-          label: "Close PR",
-          danger: true,
-          onClick: () => this.code.closePr(r.pr.github, r.pr.number),
-        },
-      ];
-      appBus.dispatchEvent(
-        new CustomEvent<ActionMenuDetail>("action-menu", { detail: { rect, actions } }),
-      );
-      return;
-    }
+  // a row's own actions: the full branch menu for a local branch, just Close PR for an
+  // open PR without one, none for a forward port
+  rowActions(row: PrRow): MenuAction[] {
+    const r = row.local;
+    const closePr: MenuAction[] =
+      row.state === "open" && row.github && !row.forwardPort
+        ? [
+            {
+              label: "Close PR",
+              danger: true,
+              onClick: () => this.code.closePr(row.github, row.number),
+            },
+          ]
+        : [];
+    if (!r) return closePr;
     const actions: MenuAction[] = [{ label: "Commits", onClick: () => this.openCommits(r) }];
     if (!r.remote && !r.base)
       actions.push({
@@ -583,52 +418,47 @@ export class BranchesScreen extends Component {
       });
     if (!r.base && r.remote && r.github && !r.pr)
       actions.push({ label: "Open PR", onClick: () => this.openPr(r) });
-    if (r.pr && r.github && r.pr.state === "open")
-      actions.push({
-        label: "Close PR",
-        danger: true,
-        onClick: () => this.code.closePr(r.github, r.pr!.number), // checked just above
-      });
     const coBlocked = this.checkoutBlocked(r);
-    actions.push({
-      label: "Checkout",
-      disabled: !!coBlocked,
-      title: coBlocked || `check out ${r.branch} in ${r.repo}`,
-      onClick: () => this.checkout(r),
-    });
-    actions.push({
-      label: "Duplicate",
-      title: "create a new branch based on this one",
-      onClick: () => this.duplicateBranch(r),
-    });
     const delBlocked = this.deleteBlocked(r);
-    actions.push({
-      label: "Delete",
-      danger: true,
-      disabled: !!delBlocked,
-      title: delBlocked || "",
-      onClick: () => this.deleteRow(r),
-    });
-    appBus.dispatchEvent(
-      new CustomEvent<ActionMenuDetail>("action-menu", { detail: { rect, actions } }),
+    actions.push(
+      ...closePr,
+      {
+        label: "Checkout",
+        disabled: !!coBlocked,
+        title: coBlocked || `check out ${r.branch} in ${r.repo}`,
+        onClick: () => this.checkout(r),
+      },
+      {
+        label: "Duplicate",
+        title: "create a new branch based on this one",
+        onClick: () => this.duplicateBranch(r),
+      },
+      {
+        label: "Delete",
+        danger: true,
+        disabled: !!delBlocked,
+        title: delBlocked,
+        onClick: () => this.deleteRow(r),
+      },
     );
+    return actions;
   }
 
   // why a branch can't be checked out ("" = allowed): already checked out, or the
   // repo's working tree is dirty (a checkout would fail / lose changes)
-  checkoutBlocked(row: LocalBranchRow): string {
+  checkoutBlocked(row: LocalBranch): string {
     if (row.active) return "this branch is already checked out";
     if (row.repoDirty) return "commit or stash changes first — the working tree is dirty";
     return "";
   }
 
-  checkout(row: LocalBranchRow): void {
+  checkout(row: LocalBranch): void {
     if (this.checkoutBlocked(row)) return;
     // the backend announces the checkout as a timed SSE event — no pre-log
     this.code.checkout([{ repo: row.repo, path: row.path, branch: row.branch }]);
   }
 
-  pushBranch(row: LocalBranchRow): Promise<boolean> {
+  pushBranch(row: LocalBranch): Promise<boolean> {
     return pushBranchesDialog(
       this.code,
       this.dialogs,
@@ -641,7 +471,7 @@ export class BranchesScreen extends Component {
   }
 
   // show the last commits on this branch (in a floating dialog)
-  openCommits(row: LocalBranchRow): void {
+  openCommits(row: LocalBranch): void {
     if (!row.path) return;
     this.dialogs.openComponent(CommitsDialog, {
       path: row.path,
@@ -652,7 +482,7 @@ export class BranchesScreen extends Component {
   }
 
   // create a new branch based on this one (git branch <new> <branch> — no checkout)
-  async duplicateBranch(row: LocalBranchRow): Promise<void> {
+  async duplicateBranch(row: LocalBranch): Promise<void> {
     const res = await this.dialogs.open({
       title: `Duplicate "${row.branch}" (${row.repo})`,
       fields: [
@@ -673,13 +503,8 @@ export class BranchesScreen extends Component {
 
   // why a branch can't be deleted ("" = deletable). Deleting closes an open PR
   // (it removes the head branch), so require closing the PR first.
-  deleteBlocked(row: LocalBranchRow): string {
+  deleteBlocked(row: LocalBranch): string {
     if (row.active) return "cannot delete the checked-out branch";
     return ""; // an open PR no longer blocks: the delete dialog offers to close it
-  }
-
-  get stamp(): string {
-    if (this.code.loading()) return "refreshing…";
-    return this.code.at() ? `updated ${timeAgo(new Date(this.code.at()).toISOString())}` : "";
   }
 }

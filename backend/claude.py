@@ -117,6 +117,7 @@ class ClaudeManager:
         add_dirs: list[str] | None = None,
         model: str | None = None,
         review: bool = False,
+        branch: str = "",
         *,
         git: services.GitService,
     ) -> tuple[bool, Any]:
@@ -125,7 +126,8 @@ class ClaudeManager:
         or "opus[1m]") overrides the CLI's default when set. `review=True` marks this
         turn's assistant reply for persistence to disk on completion (see
         _persist_review) — so a review survives a goo restart, unlike an ordinary chat
-        turn. Returns (ok, detail)."""
+        turn. `branch` names the dev context's branch when <cwd> is detached. Returns
+        (ok, detail)."""
         if not target or not (prompt or "").strip():
             return False, "missing workspace or prompt"
         # expanduser everything up front: effects.is_dir/GitService._git already do
@@ -152,7 +154,7 @@ class ClaudeManager:
             # always reflects goo's latest skill templates, and also covers a
             # main-located target, which has no worktree parent dir of its own.
             ctx_dir = tempfile.mkdtemp(prefix="goo-claude-ctx-")
-            branch = git.current_branch(cwd)
+            branch = git.current_branch(cwd) or branch
             git.write_dev_context(ctx_dir, cwd, branch)
             with self.lock:
                 self._entry(target)["ctx_dir"] = ctx_dir

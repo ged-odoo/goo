@@ -614,7 +614,8 @@ export class WorkspacesScreen extends Component {
         repo,
         branch,
         github: groups.githubByRepo[repo] || "",
-        present: !!b,
+        // a worktree has its own checkout, even detached from any local branch
+        present: !!b || this.isWt(ws),
         synced: !!b && b.synced, // local tip matches the remote ref (has a real bundle)
         pr: groups.prIndex[branchKey(repo, branch)] || null,
       };
