@@ -204,12 +204,14 @@ export class ReviewsPlugin extends Plugin {
   // of author — reuses the same GITHUB.prs_for_branches lookup Branches & PRs uses
   // to resolve forward-port/colleagues' PRs. Also seeds prInfo with the full
   // result, so a caller that tracks these doesn't re-fetch them by number right
-  // after. Returns [] on failure (never throws).
-  async findSiblings(branches: BranchRef[]): Promise<SiblingPr[]> {
+  // after. `force` bypasses the server's cache (which holds "no PR" too). Returns []
+  // on failure (never throws).
+  async findSiblings(branches: BranchRef[], force = false): Promise<SiblingPr[]> {
     if (!branches.length) return [];
     try {
       const res = await postJSON<{ prs?: SiblingPr[] }>("/api/prs/for-branches", {
         branches,
+        ...(force && { refresh: true }),
       });
       const prs = res.prs || [];
       if (prs.length) {

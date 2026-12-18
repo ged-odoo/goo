@@ -546,6 +546,40 @@ describe("Reviews screen — the queue", () => {
     expect(forced).toHaveLength(1);
   });
 
+  it("Refresh tracks a task's PR opened in another repo since the task was tracked", async () => {
+    app = await mount(
+      {
+        "/api/prs/info": (body: unknown) => {
+          const keys = new Set(
+            (body as { prs: PrRef[] }).prs.map((p) => `${p.github}#${p.number}`),
+          );
+          const prs = [...PR_INFO.prs, prWire("odoo/enterprise", 7, "18.0-solo")];
+          return { prs: prs.filter((p) => keys.has(`${p.github}#${p.number}`)) };
+        },
+        "/api/prs/for-branches": { prs: [prWire("odoo/odoo", 8, "18.0-solo")] },
+      },
+      { reviews: [...REVIEWS, { id: "odoo/enterprise#7", github: "odoo/enterprise", number: 7 }] },
+    );
+    await click(button(app.root, "Refresh"));
+    // only the open PRs' branches, in the configured repos no tracked PR covers:
+    // 18.0-task-x has both, 17.0-fix-y is closed
+    expect(app.callsTo("/api/prs/for-branches").map((c) => c.body)).toEqual([
+      {
+        branches: [
+          { github: "odoo/odoo", branch: "ext-branch" },
+          { github: "odoo/enterprise", branch: "ext-branch" },
+          { github: "odoo/odoo", branch: "18.0-solo" },
+        ],
+        refresh: true,
+      },
+    ]);
+    expect(groupRows("18.0-solo").map((r) => text(r.querySelector(".pr-link")))).toEqual([
+      "odoo/odoo#8",
+      "odoo/enterprise#7",
+    ]);
+    await savedConfig((c) => expect(c.reviews.map((r) => r.id)).toContain("odoo/odoo#8"));
+  });
+
   it("flags a whole task as important, and unflags it", async () => {
     app = await mount();
     const flag = (): HTMLButtonElement =>

@@ -6175,12 +6175,14 @@ var ReviewsPlugin = class extends Plugin {
   // of author — reuses the same GITHUB.prs_for_branches lookup Branches & PRs uses
   // to resolve forward-port/colleagues' PRs. Also seeds prInfo with the full
   // result, so a caller that tracks these doesn't re-fetch them by number right
-  // after. Returns [] on failure (never throws).
-  async findSiblings(branches) {
+  // after. `force` bypasses the server's cache (which holds "no PR" too). Returns []
+  // on failure (never throws).
+  async findSiblings(branches, force = false) {
     if (!branches.length) return [];
     try {
       const res = await postJSON("/api/prs/for-branches", {
-        branches
+        branches,
+        ...force && { refresh: true }
       });
       const prs = res.prs || [];
       if (prs.length) {
@@ -12572,6 +12574,28 @@ var ReviewsScreen = class extends Component {
     }
     return { branch, siblings: [...onBranch, ...onMergebot] };
   }
+  // a task's PRs in the other configured repos opened after it was tracked (e.g. its
+  // enterprise half pushed a day later): asked again for every open tracked PR's
+  // branch, in the repos no tracked PR of that branch covers yet
+  async trackNewSiblings() {
+    const repos = (this.config.config.repos || []).map((r) => r.github).filter(Boolean);
+    const info = this.reviews.prInfo();
+    const reviews = this.config.config.reviews || [];
+    const covered = new Set(
+      reviews.flatMap((r) => info[r.id]?.branch ? [`${r.github}#${info[r.id].branch}`] : [])
+    );
+    const asked = /* @__PURE__ */ new Map();
+    for (const r of reviews) {
+      const pr = info[r.id];
+      if (pr?.state !== "open" || !pr.branch) continue;
+      for (const github of repos) {
+        const key = `${github}#${pr.branch}`;
+        if (!covered.has(key)) asked.set(key, { github, branch: pr.branch });
+      }
+    }
+    const found = await this.reviews.findSiblings([...asked.values()], true);
+    for (const pr of found) this.reviews.track(this.config, pr.github, pr.number);
+  }
   async refresh() {
     const tracked = (this.config.config.reviews || []).map(({ github, number }) => ({
       github,
@@ -12584,7 +12608,7 @@ var ReviewsScreen = class extends Component {
           info: tracked,
           mergebot: tracked,
           reviewStatus: this._openTracked(tracked)
-        })
+        }).then(() => this.trackNewSiblings())
       ])
     );
   }

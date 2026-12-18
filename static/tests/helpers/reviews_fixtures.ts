@@ -103,6 +103,7 @@ export const REVIEW_ROUTES: Record<string, Route> = {
   }),
   "/api/mergebot": mergebotRoute(),
   "/api/mergebot/linked": { prs: [] },
+  "/api/prs/for-branches": { prs: [] }, // no PR in another repo on a task's branch
   "/api/runbot": { states: {} },
   "/api/code/branches/delete-pr": { deleted: false, kept: null }, // no local branch
   "/api/workspace/claude/history": { items: [], state: "idle" },

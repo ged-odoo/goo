@@ -22,7 +22,7 @@ import {
   RefreshControl,
   StatusFilter,
 } from "../core/pr_list.ts";
-import { ReviewsPlugin } from "../core/reviews_plugin.ts";
+import { ReviewsPlugin, type BranchRef } from "../core/reviews_plugin.ts";
 import { ReviewPanel } from "./review_panel.ts";
 import { ICONS, m } from "../core/common.ts";
 import { timeAgo, reviewScoreClass } from "../core/utils.ts";
@@ -387,6 +387,29 @@ export class ReviewsScreen extends Component {
     return { branch, siblings: [...onBranch, ...onMergebot] };
   }
 
+  // a task's PRs in the other configured repos opened after it was tracked (e.g. its
+  // enterprise half pushed a day later): asked again for every open tracked PR's
+  // branch, in the repos no tracked PR of that branch covers yet
+  async trackNewSiblings(): Promise<void> {
+    const repos = (this.config.config.repos || []).map((r) => r.github).filter(Boolean);
+    const info = this.reviews.prInfo();
+    const reviews = this.config.config.reviews || [];
+    const covered = new Set(
+      reviews.flatMap((r) => (info[r.id]?.branch ? [`${r.github}#${info[r.id].branch}`] : [])),
+    );
+    const asked = new Map<string, BranchRef>();
+    for (const r of reviews) {
+      const pr = info[r.id];
+      if (pr?.state !== "open" || !pr.branch) continue;
+      for (const github of repos) {
+        const key = `${github}#${pr.branch}`;
+        if (!covered.has(key)) asked.set(key, { github, branch: pr.branch });
+      }
+    }
+    const found = await this.reviews.findSiblings([...asked.values()], true);
+    for (const pr of found) this.reviews.track(this.config, pr.github, pr.number);
+  }
+
   async refresh(): Promise<void> {
     const tracked = (this.config.config.reviews || []).map(({ github, number }) => ({
       github,
@@ -395,11 +418,13 @@ export class ReviewsScreen extends Component {
     await this.list.watch(
       Promise.all([
         this.loadRequested(true),
-        this.list.refresh({
-          info: tracked,
-          mergebot: tracked,
-          reviewStatus: this._openTracked(tracked),
-        }),
+        this.list
+          .refresh({
+            info: tracked,
+            mergebot: tracked,
+            reviewStatus: this._openTracked(tracked),
+          })
+          .then(() => this.trackNewSiblings()),
       ]),
     );
   }
