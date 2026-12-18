@@ -1125,7 +1125,9 @@ class GitHubServiceTest(unittest.TestCase):
         payload = (
             '[{"number": 5, "title": "t", "body": "fix\\n\\ntask-123", "url": "u",'
             ' "state": "OPEN", "isDraft": false,'
-            ' "headRefName": "br", "updatedAt": "x", "statusCheckRollup": ['
+            ' "headRefName": "br", "baseRefName": "18.0", "headRepository": {"name": "odoo"},'
+            ' "headRepositoryOwner": {"login": "odoo-dev"},'
+            ' "updatedAt": "x", "statusCheckRollup": ['
             '{"context": "ci/runbot", "state": "SUCCESS", "targetUrl": "ru"},'
             '{"context": "ci/style", "state": "FAILURE", "targetUrl": "su"}]}]'
         )
@@ -1140,6 +1142,7 @@ class GitHubServiceTest(unittest.TestCase):
         self.assertEqual(pr["relation"], "authored")
         self.assertEqual(pr["github"], "odoo/odoo")
         self.assertEqual(pr["branch"], "br")  # headRefName → branch
+        self.assertEqual((pr["base"], pr["head_repo"]), ("18.0", "odoo-dev/odoo"))
         self.assertEqual(pr["state"], "open")  # OPEN → open
         self.assertFalse(pr["draft"])  # isDraft → draft
         self.assertEqual(pr["updated_at"], "x")  # snake_case on the wire
@@ -1177,6 +1180,9 @@ class GitHubServiceTest(unittest.TestCase):
                                     "state": "OPEN",
                                     "isDraft": False,
                                     "headRefName": "br-fw",
+                                    "baseRefName": "19.0",
+                                    "headRepository": {"name": "odoo"},
+                                    "headRepositoryOwner": {"login": "odoo-dev"},
                                     "createdAt": "b",
                                     "updatedAt": "2026-02-01T00:00:00Z",
                                     "commits": {
@@ -1219,6 +1225,7 @@ class GitHubServiceTest(unittest.TestCase):
         self.assertEqual(pr["number"], 20)  # open PR preferred over a newer closed one
         self.assertEqual(pr["relation"], "head")
         self.assertEqual(pr["branch"], "br-fw")
+        self.assertEqual((pr["base"], pr["head_repo"]), ("19.0", "odoo-dev/odoo"))
         self.assertEqual(pr["state"], "open")
         self.assertEqual((pr["ci"]["overall"], pr["ci"]["runbot"]), ("failure", "success"))
 

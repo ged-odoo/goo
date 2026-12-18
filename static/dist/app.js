@@ -2235,6 +2235,8 @@ var PullRequest = {
       // open | closed | merged
       draft: !!raw.draft,
       branch: raw.branch || "",
+      base: raw.base || "",
+      headRepo: raw.head_repo || "",
       relation: raw.relation || "",
       // authored | head
       createdAt: raw.created_at || "",
