@@ -18,7 +18,7 @@ import { EventLogPlugin } from "../core/event_log_plugin.ts";
 import { RouterPlugin } from "../core/router_plugin.ts";
 import { WorkspacePlugin } from "../core/workspace_plugin.ts";
 import { ClaudePlugin } from "../workspaces_screen/claude_plugin.ts";
-import { ReviewsPlugin } from "./reviews_plugin.ts";
+import { ReviewsPlugin } from "../core/reviews_plugin.ts";
 import { ReviewPanel } from "./review_panel.ts";
 import { appBus, ICONS, m } from "../core/common.ts";
 import { timeAgo, reviewScoreClass } from "../core/utils.ts";
@@ -33,7 +33,7 @@ import {
   REVIEW_CATEGORY,
 } from "../workspaces_screen/dialogs.ts";
 import type { ReviewRow } from "./cells.ts";
-import type { RequestedPr } from "./reviews_plugin.ts";
+import type { RequestedPr } from "../core/reviews_plugin.ts";
 import type { CiCheck, PullRequestWire } from "../core/models.ts";
 import type { PrRef } from "../core/code_plugin.ts";
 import type { RepoConfig, WorkspaceConfig } from "../core/config.ts";

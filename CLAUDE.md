@@ -95,7 +95,7 @@ watch` rebuilds on change. Rebuild + commit `static/dist/app.js` whenever you ed
   - `core/` — the application basics everything builds on: the shared plugins (state/action
     layer — `config_plugin`, `store_plugin`, `server_plugin`, `code_plugin`, `dialog_plugin`,
     `event_log_plugin`, `router_plugin`, `workspace_plugin`, `database_plugin`,
-    `tests_plugin`, `update_plugin`), the owl-orm models (`config_models`,
+    `tests_plugin`, `update_plugin`, `reviews_plugin`), the owl-orm models (`config_models`,
     `observed_models`, `runtime_models`) + wire normalizers (`models.ts`), the shared UI
     (`common.ts` — `appBus`/`ICONS`/`m`/`NAV` + reusable widgets — `menus.ts`, `dialogs.ts`,
     `terminal.ts`, `recordset.ts` (the generic `RecordList` — flat or grouped-by-field with
@@ -112,8 +112,7 @@ watch` rebuilds on change. Rebuild + commit `static/dist/app.js` whenever you ed
     `branches_screen/`, `todo_screen/`, `databases_screen/`,
     `memory_screen/`, `config_screen/`, `ci_screen/`, `reviews_screen/`): each holds its screen component; some also hold a dedicated plugin
     (`workspaces_screen/claude_plugin.ts`,
-    `memory_screen/memory_plugin.ts`, `ci_screen/ci_plugin.ts`,
-    `reviews_screen/reviews_plugin.ts`). `workspaces_screen/` is the primary surface — the
+    `memory_screen/memory_plugin.ts`, `ci_screen/ci_plugin.ts`). `workspaces_screen/` is the primary surface — the
     master-detail Workspaces screen, split one file per component: `workspaces.ts`
     (the screen/list), `code_pane.ts` (the Code tab), `history.ts` (`CommitHistory`,
     the reorder/squash/drop commit editor), `claude_chat.ts`, the other tab panes

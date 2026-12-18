@@ -8,11 +8,11 @@
 // PR's info is final — mergebot closes the PRs it merges — so only an explicit
 // Refresh re-asks it).
 
-import { cacheGet, cachePut } from "../core/idb.ts";
-import { errorMessage, postJSON } from "../core/utils.ts";
-import type { PrRef } from "../core/code_plugin.ts";
-import type { Config, ConfigInput } from "../core/config.ts";
-import type { PullRequestWire } from "../core/models.ts";
+import { cacheGet, cachePut } from "./idb.ts";
+import { errorMessage, postJSON } from "./utils.ts";
+import type { PrRef } from "./code_plugin.ts";
+import type { Config, ConfigInput } from "./config.ts";
+import type { PullRequestWire } from "./models.ts";
 
 import { Plugin, signal } from "@odoo/owl";
 

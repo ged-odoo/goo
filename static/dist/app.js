@@ -10048,7 +10048,7 @@ var ClaudePlugin = class extends Plugin {
   }
 };
 
-// static/src/reviews_screen/reviews_plugin.ts
+// static/src/core/reviews_plugin.ts
 var REVIEW_STATUS_PARALLEL = 4;
 var PR_INFO_CACHE_KEY = "oo-reviews-pr-info";
 var REVIEW_STATUS_CACHE_KEY = "oo-reviews-status";
